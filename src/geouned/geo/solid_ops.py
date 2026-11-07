@@ -16,6 +16,8 @@ a CAD kernel directly -- every name it uses (`Gfuse`, `Gmake_compound`,
 `geo/__init__.py`. The imports are function-local to keep this module
 free of an import cycle with `geo/__init__.py`.
 """
+
+from . import STRICT_EXCEPTIONS, STRICT_LEVEL_CANDIDATE, STRICT_LEVEL_REPAIR
 from .constants import (
     DEFAULT_FIX_TOLERANCE,
     DEGENERATE_SOLID_VOL_AREA_RATIO,
@@ -73,6 +75,63 @@ class GCompound:
         from . import Gmake_compound
 
         Gmake_compound(self.Solids).export_step(filename)
+
+
+def ensure_healed(solid: "GSolid", tolerances) -> "tuple[GSolid, bool, bool]":
+    """The ONE entry point for "is this `GSolid` safe to process" --
+    see `docs/planning/solid_healing_compilation.md` §6b/§6c for the
+    full invariant-contract framing this formalizes. A thin,
+    engine-agnostic dispatch to `Gcheck_and_repair` (already
+    engine-dispatched by `geo/__init__.py`), not a reimplementation:
+    the "full" tier this project's own `ensure_healed` design discussion
+    describes IS `check_solid_defects` + `Gcheck_and_repair`'s repair
+    cascade, called through exactly as-is.
+
+    Returns `(result, ok, changed)`:
+      - `result`: `solid` itself when nothing needed fixing (or nothing
+        could fix it); a NEW `GSolid` when a repair actually ran and
+        succeeded. Never a defensive copy made "just in case" -- plain
+        identity (`result is solid`) is what `changed` reports.
+      - `ok`: `False` only when real defects were found and nothing in
+        the repair cascade resolved them (`Gcheck_and_repair`'s own
+        second return value, unchanged) -- the caller is holding a
+        `result` that still carries the defect.
+      - `changed`: `True` when `result` is a genuinely different object
+        than `solid` -- the caller must not reuse any face-index
+        bookkeeping (`omitFaces`, a cached `GFace` reference, ...)
+        computed against the original `solid`, the same "rebuild
+        candidates against the fixed geometry, with a fresh omitfaces"
+        discipline `generic_split` already applies after its own
+        `.fix()` calls.
+
+    **Deliberately only one tier, for now** -- `docs/planning/
+    solid_healing_compilation.md` §6b's own two-tier design (a cheap
+    `is_valid()` pre-check before every single `Gsplit` candidate
+    attempt, this full battery only on first entry / pre-check
+    failure) is NOT wired in here: nothing calls this function from
+    inside `generic_split`'s own hot recursive loop, which already
+    has its own, separately-verified, heavily-tuned cheap-check-and-
+    retry mechanism (tolerance reset + `.fix()` before every
+    candidate) -- per direct user decision, 2026-11-07, that mechanism
+    stays as-is, not replaced, absent a demonstrated bug. If a future
+    caller genuinely needs the cheap tier, add it as an explicit
+    `scope` parameter then, against a real measured need -- not
+    speculatively now.
+
+    Real call sites, per direct user design (2026-11-07): right before
+    a solid is PROCESSED to reproduce its own boolean expression
+    (`simple_solid_definition`) or walked for void-generation point
+    classification -- in both cases "healed" means "can be read
+    correctly for this one purpose", not "is now the one canonical,
+    permanently-propagated geometry for every consumer" (the exported
+    `CADSolid`/STEP output is deliberately NOT re-pointed at `result`
+    by this function -- a caller that also needs that stays responsible
+    for it, by design, not as an oversight)."""
+    from . import Gcheck_and_repair
+
+    result, ok = Gcheck_and_repair(solid, tolerances)
+    changed = result is not solid
+    return result, ok, changed
 
 
 def Gfuse_solids(parts, tolerances=None):
@@ -137,6 +196,8 @@ def Gfuse_solids(parts, tolerances=None):
     try:
         fused = Gfuse(parts)
     except Exception:
+        if STRICT_EXCEPTIONS & STRICT_LEVEL_REPAIR:
+            raise
         fused = None
 
     if fused is not None:
@@ -147,6 +208,8 @@ def Gfuse_solids(parts, tolerances=None):
             try:
                 fixed = fused.fix(fix_tolerance)
             except Exception:
+                if STRICT_EXCEPTIONS & STRICT_LEVEL_REPAIR:
+                    raise
                 fixed = None
 
             if fixed is not None and fixed.is_valid():
@@ -162,7 +225,8 @@ def Gfuse_solids(parts, tolerances=None):
             if refined.is_valid():
                 gsolid = refined
         except Exception:
-            pass
+            if STRICT_EXCEPTIONS & STRICT_LEVEL_REPAIR:
+                raise
 
     # `refine()`'s own ShapeUpgrade_UnifySameDomain pass (just above) can
     # leave a face whose native surface is a generic GeomAbs_
@@ -176,22 +240,20 @@ def Gfuse_solids(parts, tolerances=None):
     # tangent blend the fuse+refine created). Try the same opportunistic
     # substitution the load-time/post-split repair cascades already use
     # elsewhere; never let this auxiliary step abort an otherwise-fine
-    # fuse (freecad has no `Gsubstitute_spline_quadrics` at all, and a
-    # bare `tolerances=None` caller -- GEOReverse sometimes passes this --
-    # has no fit/volume tolerance to run it with, so both are skipped).
+    # fuse (a bare `tolerances=None` caller -- GEOReverse sometimes
+    # passes this -- has no fit/volume tolerance to run it with, so it
+    # is skipped then too).
     if tolerances is not None and len(gsolid.Solids) == 1:
         try:
-            from . import CAD_ENGINE
+            from . import Gspline_surface, Gsubstitute_spline_quadrics
 
-            if CAD_ENGINE != "freecad":
-                from . import Gspline_surface, Gsubstitute_spline_quadrics
-
-                if Gspline_surface(gsolid.__native__):
-                    substituted, resolved = Gsubstitute_spline_quadrics(gsolid, tolerances)
-                    if resolved:
-                        gsolid = substituted
+            if Gspline_surface(gsolid.__native__):
+                substituted, resolved = Gsubstitute_spline_quadrics(gsolid, tolerances)
+                if resolved:
+                    gsolid = substituted
         except Exception:
-            pass
+            if STRICT_EXCEPTIONS & STRICT_LEVEL_REPAIR:
+                raise
 
     if gsolid.Volume < 0:
         gsolid = gsolid.reverse()
@@ -244,6 +306,8 @@ def is_sliver_solid(piece) -> bool:
     try:
         area = piece.Area
     except Exception:
+        if STRICT_EXCEPTIONS & STRICT_LEVEL_REPAIR:
+            raise
         return False
     if area == 0:
         return False
@@ -499,6 +563,8 @@ def SplitSolid(base, surfacesCut, cellObj, tolerances, classify):
             # printed rather than swallowed -- same "surface the real
             # error" principle already applied to
             # CAD/buildCAD.py::BuildUniverseCells this same session.
+            if STRICT_EXCEPTIONS & STRICT_LEVEL_CANDIDATE:
+                raise
             print(f"SplitSolid: Gsplit failed ({type(e).__name__}: {e}) -- falling back to uncut solid")
             Solids = []
         if not Solids:
@@ -570,7 +636,11 @@ def BuildSolidParts(cell, base, tolerances, classify):
 
     if base:
         boundBox = base.base.BoundBox
-        if boundBox.XLength < NUMERIC_DOUBLE_TOL or boundBox.YLength < NUMERIC_DOUBLE_TOL or boundBox.ZLength < NUMERIC_DOUBLE_TOL:
+        if (
+            boundBox.XLength < NUMERIC_DOUBLE_TOL
+            or boundBox.YLength < NUMERIC_DOUBLE_TOL
+            or boundBox.ZLength < NUMERIC_DOUBLE_TOL
+        ):
             return [], []
     else:
         # GEOUNED's CellObj has no build_BoundBox at all (its single,

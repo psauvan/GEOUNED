@@ -16,6 +16,8 @@ from .decom_utils_generator import (
     exclude_no_cutting_planes,
     order_plane_face,
     omit_isolated_planes,
+    tangent_cut_plane,
+    torus_tangent_cut_surface,
 )
 
 
@@ -49,6 +51,9 @@ def get_surfaces(solid, omitfaces, tolerances, options, meta_surface=True):
     # Cylinders and cones are tried before planes: on the test_models corpus this
     # gives fewer irreducible solids (346 -> 325 over 176 original solids, 4
     # solids improve, none gets worse) with identical volume conservation.
+    for surface in implicit_bound_planes(solid_GU.Faces, omitfaces, tolerances):
+        yield surface
+
     for surface in cylinder_generator(solid_GU.Faces, omitfaces, tolerances):
         yield surface
 
@@ -65,11 +70,11 @@ def get_surfaces(solid, omitfaces, tolerances, options, meta_surface=True):
         yield surface
 
     omitfaces = omitfaces - extPlanes
-    for surface in plane_generator(solid_GU.Faces, omitfaces, tolerances, True):
+    for surface in plane_generator(solid_GU.Faces, omitfaces, tolerances):
         yield surface
 
 
-def plane_generator(GUFaces, omitfaces, tolerances, externalPlanes=False):
+def plane_generator(GUFaces, omitfaces, tolerances):
     omit_isolated_planes(GUFaces, omitfaces, tolerances=tolerances)
     cutting_plane_face = order_plane_face(GUFaces, omitfaces, tolerances.min_area, tolerances.min_face_width, tolerances=tolerances)
     for p in cutting_plane_face:
@@ -81,9 +86,19 @@ def plane_generator(GUFaces, omitfaces, tolerances, externalPlanes=False):
         plane = GeounedSurface(("Plane", (pos, normal, dim1, dim2)))
         yield plane
 
-    if externalPlanes:
-        return
+
+def implicit_bound_planes(GUFaces, omitfaces, tolerances):
+    # A cutting plane that isn't a real plane FACE of the solid at all --
+    # derived from where a curved face (cylinder/cone/sphere: cks_bound_planes;
+    # torus: torus_bound_planes) ends, the same way plane_generator's own real
+    # cutting planes are derived from an actual Plane face. Split out of
+    # plane_generator, 2026-10-28, so it can be tried in its own position in
+    # get_surfaces's own candidate order independently of the real-plane-face
+    # search.
     for face in GUFaces:
+        if face.Orientation == "Reversed":
+            continue
+        
         if face.Index in omitfaces:
             continue
         surf_type = type(face.Surface)
@@ -118,6 +133,12 @@ def cylinder_generator(GUFaces, omitfaces, tolerances=None):
             # docstring); same check as plane_generator/order_plane_face.
             continue
 
+        if tolerances is not None:
+            tangent_plane = tangent_cut_plane(face, GUFaces, tolerances=tolerances)
+            if tangent_plane is not None:
+                yield tangent_plane
+                continue
+
         dir = face.Surface.Axis
         orig = face.Surface.Center
         rad = face.Surface.Radius
@@ -134,6 +155,13 @@ def cone_generator(GUFaces, omitfaces, tolerances=None):
             continue
         if tolerances is not None and getattr(face, "CharacteristicWidth", float("inf")) < tolerances.min_face_width:
             continue
+
+        if tolerances is not None:
+            tangent_plane = tangent_cut_plane(face, GUFaces, tolerances=tolerances)
+            if tangent_plane is not None:
+                yield tangent_plane
+                continue
+
         dir = face.Surface.Axis
         apex = face.Surface.Apex
         half_angle = face.Surface.SemiAngle
@@ -152,6 +180,12 @@ def sphere_generator(GUFaces, omitfaces, tolerances=None):
         if tolerances is not None and getattr(face, "CharacteristicWidth", float("inf")) < tolerances.min_face_width:
             continue
 
+        if tolerances is not None:
+            tangent_plane = tangent_cut_plane(face, GUFaces, tolerances=tolerances)
+            if tangent_plane is not None:
+                yield tangent_plane
+                continue
+
         rad = face.Surface.Radius
         pnt = face.Surface.Center
         sphere = GeounedSurface(("SphereOnly", (pnt, rad)))
@@ -164,6 +198,12 @@ def torus_generator(GUFaces, tolerances=None):
             continue
         if tolerances is not None and getattr(face, "CharacteristicWidth", float("inf")) < tolerances.min_face_width:
             continue
+
+        if tolerances is not None:
+            tangent_surface = torus_tangent_cut_surface(face, GUFaces, tolerances=tolerances)
+            if tangent_surface is not None:
+                yield tangent_surface
+                continue
 
         radMaj = face.Surface.MajorRadius
         radMin = face.Surface.MinorRadius
@@ -217,7 +257,15 @@ def next_Can(solid, canface_index, *, tolerances):
             if cs is not None:
                 params = build_can_params(cs, tolerances=tolerances)
                 if params is not None:
-                    gc = GeounedSurface(("Can", params[0:3], params[3]))
+                    # Full params (not a params[0:3] slice -- a pre-existing
+                    # truncation that used to only drop cyl.Orientation,
+                    # itself still read explicitly below, but would also
+                    # silently drop CanParams.Edge1/.Edge2 (params[4:6]),
+                    # added for the "sewing composite surface" branch's own
+                    # construction -- see CanParams/build_can_params's own
+                    # docstrings) is passed through, matching next_truncCone's
+                    # own identical, unsliced build_tcone_params(cs) call.
+                    gc = GeounedSurface(("Can", params, params[3]))
                     canface_index.update(surfindex)
                     yield gc
 
@@ -255,11 +303,40 @@ def next_roundCorner(solid, cornerface_index, *, tolerances):
                 cornerface_index.update(surfindex)
                 rc_list, plane_list, multi_round, orientation, closed_set = build_roundC_params(rc, tolerances=tolerances)
                 if not multi_round:
-                    for gc in rc_list:
-                        yield gc
+                    # `rc` (the real cylinder faces, one tuple per corner)
+                    # and `rc_list` (the already-built RoundCorner
+                    # GeounedSurface candidates) are in the exact same
+                    # order, one entry each per corner -- zip them to
+                    # check each corner's own REAL cylinder face for a
+                    # near-tangent neighbor before yielding it as the
+                    # cylinder itself. A RoundCorner's own cylinder is
+                    # already explicitly bounded by its own 2 corner
+                    # planes (p1/p2, part of what made it a RoundCorner
+                    # in the first place) -- a near-tangent neighbor
+                    # found here is some OTHER, different face (e.g. a
+                    # tangent torus, see Mixed/base_all8_to_cylinder.
+                    # stp), never p1/p2 themselves.
+                    for (cyl, p1, p2, gpa, corner_points, config_orientation), gc in zip(rc, rc_list):
+                        tangent_plane = tangent_cut_plane(cyl, solidFaces, tolerances=tolerances, roundCorner=True)
+                        yield tangent_plane if tangent_plane is not None else gc
                 else:
-                    gc = GeounedSurface(("MultiRoundCorner", (rc_list, plane_list, orientation, closed_set)))
-                    yield gc
+                    # Same check, but across every real cylinder face
+                    # feeding this one MultiRoundCorner group -- if ANY of
+                    # them has a near-tangent neighbor, that candidate's
+                    # own cutting plane is returned instead of ever
+                    # building the MultiRoundCorner at all (the first one
+                    # found, not every one -- a single real cut is enough
+                    # to let generic_split make progress on this fragment).
+                    tangent_plane = None
+                    for cyl, p1, p2, gpa, corner_points, config_orientation in rc:
+                        tangent_plane = tangent_cut_plane(cyl, solidFaces, tolerances=tolerances, roundCorner=True)
+                        if tangent_plane is not None:
+                            break
+                    if tangent_plane is not None:
+                        yield tangent_plane
+                    else:
+                        gc = GeounedSurface(("MultiRoundCorner", (rc_list, plane_list, orientation, closed_set)))
+                        yield gc
     return None
 
 

@@ -1,4 +1,4 @@
-"""
+﻿"""
 geo/occ/repair.py
 
 Load-time CAD-defect repair: Gdefeature, Gcollapse_split_rings,
@@ -50,7 +50,6 @@ from OCC.Core.gp import (
 from OCC.Core.IFSelect import IFSelect_RetDone
 from OCC.Core.ShapeBuild import ShapeBuild_ReShape
 from OCC.Core.ShapeFix import ShapeFix_Shape, ShapeFix_Solid
-from OCC.Core.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
 from OCC.Core.STEPControl import (
     STEPControl_AsIs,
     STEPControl_Reader,
@@ -76,6 +75,7 @@ from OCC.Core.TopTools import (
     TopTools_IndexedDataMapOfShapeListOfShape,
     TopTools_ListOfShape,
 )
+from .. import STRICT_EXCEPTIONS, STRICT_LEVEL_REPAIR
 from ..vector_geometry import GVector
 from ..solid_defects import (
     check_solid_defects,
@@ -100,7 +100,7 @@ from ..io_utils import suppress_native_stdout
 from ..surface_geometry import is_same_plane_surface
 from .topology import GEdge, GFace, GPlane, GSolid, Gclassify_surface
 from .boolean import _exploded_solids
-from ._native_utils import _volume_props
+from ._native_utils import _unify_same_domain_safe, _volume_props
 
 
 def Gdefeature(solid: "GSolid", faces: "list[GFace]", sliver_edge_rel_tol) -> "GSolid | None":
@@ -136,6 +136,8 @@ def Gdefeature(solid: "GSolid", faces: "list[GFace]", sliver_edge_rel_tol) -> "G
     try:
         defeat.Build()
     except Exception:
+        if STRICT_EXCEPTIONS & STRICT_LEVEL_REPAIR:
+            raise
         return None
     if not defeat.IsDone():
         return None
@@ -256,6 +258,8 @@ def Gcollapse_split_rings(solid: "GSolid", tolerances) -> "GSolid | None":
         healed = coerced if coerced is not None else built_solid
         result = GSolid(healed)
     except Exception:
+        if STRICT_EXCEPTIONS & STRICT_LEVEL_REPAIR:
+            raise
         return None
 
     if not result.is_valid():
@@ -507,10 +511,7 @@ def Gsliver_heal(solid: "GSolid", tolerances) -> "GSolid | None":
         fixer = ShapeFix_Shape(built_solid)
         fixer.SetPrecision(OCCT_FIX_TOLERANCE)
         fixer.Perform()
-        unify = ShapeUpgrade_UnifySameDomain(fixer.Shape(), True, True, True)
-        unify.SetLinearTolerance(OCCT_FIX_TOLERANCE)
-        unify.Build()
-        healed = unify.Shape()
+        healed = _unify_same_domain_safe(fixer.Shape(), True, True, True, linear_tolerance=OCCT_FIX_TOLERANCE)
         # ShapeUpgrade_UnifySameDomain (and, more rarely, ShapeFix_Shape)
         # can degrade a genuine TopoDS_Solid to a bare TopoDS_Shell/
         # Compound that stays BRepCheck-valid (closed) but is never
@@ -542,6 +543,8 @@ def Gsliver_heal(solid: "GSolid", tolerances) -> "GSolid | None":
             healed = closed
         result = GSolid(healed)
     except Exception:
+        if STRICT_EXCEPTIONS & STRICT_LEVEL_REPAIR:
+            raise
         return None
 
     if not result.is_valid():
@@ -770,6 +773,8 @@ def Gmerge_coplanar_planes(solid: "GSolid", tolerances) -> "GSolid":
         fixer.Perform()
         result = GSolid(fixer.Shape())
     except Exception:
+        if STRICT_EXCEPTIONS & STRICT_LEVEL_REPAIR:
+            raise
         return solid
 
     if not BRepCheck_Analyzer(result.__native__).IsValid():
@@ -839,7 +844,24 @@ def _order_wire_edges(edges: list) -> "list | None":
     replacement edges in the order they were discovered left one
     disconnected, producing a near-zero-area face instead of the
     intended quadrilateral). `None` if the edges don't actually form a
-    single closed loop (never guesses past that)."""
+    single closed loop (never guesses past that).
+
+    At a vertex touched by more than 2 edges (e.g. a sphere/cone cap's
+    own pole/apex, touched by 2 seam copies AND a self-loop degenerate
+    edge, or a full periodic surface's own seam vertex, touched by 2
+    seam copies AND the self-loop closing curve), a plain greedy "first
+    matching edge in list order" choice can paint itself into a corner:
+    confirmed live, 2026-10-26, a real sphere cap's own 4 edges (1
+    circle self-loop at the tangency vertex, 1 degenerate self-loop at
+    the pole, 2 seams joining them) -- taking both seams back-to-back
+    before the pole's own self-loop stranded the degenerate edge with
+    no remaining connection. Fixed by preferring a SELF-LOOP match (an
+    edge whose own 2 endpoints coincide) over a bridging one whenever
+    both are available at the current vertex -- a self-loop must be
+    visited at its own single vertex regardless of when, so taking it
+    immediately can never block reaching anywhere else, while deferring
+    it risks exactly this dead end once both bridging edges out of that
+    vertex have already been consumed."""
     remaining = list(edges)
     if not remaining:
         return None
@@ -853,20 +875,27 @@ def _order_wire_edges(edges: list) -> "list | None":
     _, end_v = endpoints(ordered[0])
     end_pt = _vertex_point(end_v)
     while remaining:
+        match_i = None
+        match_new_end = None
+        match_is_selfloop = False
         for i, e in enumerate(remaining):
             v1, v2 = endpoints(e)
-            if (_vertex_point(v1) - end_pt).length < POINT_POINT_TOL:
-                ordered.append(e)
-                end_pt = _vertex_point(v2)
-                remaining.pop(i)
+            p1, p2 = _vertex_point(v1), _vertex_point(v2)
+            is_selfloop = (p1 - p2).length < POINT_POINT_TOL
+            if (p1 - end_pt).length < POINT_POINT_TOL:
+                new_end = p2
+            elif (p2 - end_pt).length < POINT_POINT_TOL:
+                new_end = p1
+            else:
+                continue
+            if match_i is None or (is_selfloop and not match_is_selfloop):
+                match_i, match_new_end, match_is_selfloop = i, new_end, is_selfloop
+            if match_is_selfloop:
                 break
-            if (_vertex_point(v2) - end_pt).length < POINT_POINT_TOL:
-                ordered.append(e)
-                end_pt = _vertex_point(v1)
-                remaining.pop(i)
-                break
-        else:
+        if match_i is None:
             return None  # no remaining edge connects -- not a single closed loop
+        ordered.append(remaining.pop(match_i))
+        end_pt = match_new_end
     return ordered
 
 
@@ -1182,6 +1211,8 @@ def Gtrim_overlapping_coplanar_faces(solid: "GSolid") -> "GSolid | None":
         # flagged for a future session, not silently dropped.
         result = GSolid(fixer.Shape())
     except Exception:
+        if STRICT_EXCEPTIONS & STRICT_LEVEL_REPAIR:
+            raise
         return None
 
     if not result.is_valid():
@@ -1191,6 +1222,30 @@ def Gtrim_overlapping_coplanar_faces(solid: "GSolid") -> "GSolid | None":
     if find_overlapping_coplanar_faces(result):
         return None
     return result
+
+
+def _scaled_min_face_width(tolerances, volume: float) -> float:
+    """`tolerances.min_face_width`, scaled down for a small solid via
+    `Tolerances.scaled()` when available -- duck-typed via `getattr`
+    (matching `surface_geometry.py`'s own `getattr(tolerances,
+    "relativeTol", False)` convention), so this module never hard-depends
+    on anything outside `geo`: `.scaled()` only exists on GEOUNED-level
+    `Tolerances`, not the base `GeoTolerances`. Falls back to the bare,
+    unscaled value when `tolerances` has no `.scaled` method -- never
+    raises.
+
+    Added 2026-11-07 (branch `unified_healing`) once `check_solid_defects`
+    gained a `find_sliver_faces` check (a per-face `CharacteristicWidth`
+    test with no short-edge prerequisite): confirmed live,
+    `Reversed_Cyl_Cones/clamp.stp`, that the bare `min_face_width`
+    wrongly flags this solid's own 2 real, legitimate corner-forming
+    planes (`CharacteristicWidth=0.0811mm`, between the bare default
+    `0.1` and this solid's own correctly-scaled `0.068`, Volume=314.6mm^3)
+    -- see `check_solid_defects`'s own docstring for the full story."""
+    scaled = getattr(tolerances, "scaled", None)
+    if scaled is None:
+        return tolerances.min_face_width
+    return scaled(volume).min_face_width
 
 
 def Gcheck_and_repair(solid: "GSolid", tolerances) -> "tuple[GSolid, bool]":
@@ -1239,7 +1294,7 @@ def Gcheck_and_repair(solid: "GSolid", tolerances) -> "tuple[GSolid, bool]":
     (no native-kernel ambiguity like `Gsliver_heal`'s near-pair search),
     and -- being a plain re-trim, never a sew-driven collapse -- has no
     interaction with the other 3 repairs' own defect classes."""
-    if not check_solid_defects(solid, tolerances.sliver_edge_rel_tol, tolerances.min_face_width):
+    if not check_solid_defects(solid, tolerances.sliver_edge_rel_tol, _scaled_min_face_width(tolerances, solid.Volume)):
         return solid, True
 
     overlap_trimmed = Gtrim_overlapping_coplanar_faces(solid)
@@ -1257,7 +1312,9 @@ def Gcheck_and_repair(solid: "GSolid", tolerances) -> "tuple[GSolid, bool]":
     degenerate_faces = find_short_edges(solid, tolerances.sliver_edge_rel_tol)
     if degenerate_faces:
         healed = Gdefeature(solid, degenerate_faces, tolerances.sliver_edge_rel_tol)
-        if healed is not None and not check_solid_defects(healed, tolerances.sliver_edge_rel_tol, tolerances.min_face_width):
+        if healed is not None and not check_solid_defects(
+            healed, tolerances.sliver_edge_rel_tol, _scaled_min_face_width(tolerances, healed.Volume)
+        ):
             return healed, True
 
     return solid, False
@@ -1310,6 +1367,8 @@ def Gface_valid(face) -> bool:
     try:
         return bool(BRepCheck_Analyzer(native).IsValid())
     except Exception:
+        if STRICT_EXCEPTIONS & STRICT_LEVEL_REPAIR:
+            raise
         return False
 
 
@@ -1373,6 +1432,8 @@ def Gheal_topology(solid: "GSolid") -> "GSolid | None":
             return None
         return GSolid(healed)
     except Exception:
+        if STRICT_EXCEPTIONS & STRICT_LEVEL_REPAIR:
+            raise
         return None
 
 

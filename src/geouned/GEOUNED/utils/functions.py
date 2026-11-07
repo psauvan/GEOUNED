@@ -253,6 +253,35 @@ def get_reversed_cone_cylinder(solidFaces, multiplanes, tolerances, conecylface_
         return conecyl_list, conecylface_index
 
 
+def _first_common_edge(face1, face2):
+    """The first real edge shared between `face1`/`face2`, or `None` --
+    `commonEdge`'s own return shape differs when `face1` is a
+    `ShellFaceGu` (a `(edges, face)` tuple) vs a plain face (a bare edge
+    list), so this normalizes both to "just the edge" for a caller that
+    only needs one real, already-existing tangent edge to reuse (the
+    'sewing composite surface' branch's own point 3)."""
+    result = commonEdge(face1, face2)
+    edges = result[0] if isinstance(result, tuple) else result
+    return edges[0] if edges else None
+
+
+def _common_edges(face1, face2, *, outer2_only=True):
+    """Every real edge shared between `face1`/`face2` (never just the
+    first) -- same `ShellFaceGu`-vs-plain-face return-shape
+    normalization as `_first_common_edge`, kept for a caller whose
+    shared boundary may legitimately be a single CLOSED curve
+    represented as more than one edge segment (e.g. a Can/TCone's own
+    closing circle/ellipse between the cone/cylinder and each closing
+    plane -- the 'sewing composite surface' branch's own point 3,
+    generalized from a single straight generatrix line). `outer2_only`
+    mirrors `get_can_surfaces`'s own `commonEdge(..., outer2_only=False)`
+    call: a closing plane can share its boundary with the cone/cylinder
+    via its own INNER wire (a washer), not just its outer one."""
+    result = commonEdge(face1, face2, outer1_only=True, outer2_only=outer2_only)
+    edges = result[0] if isinstance(result, tuple) else result
+    return edges or []
+
+
 def _index_of_plane(plane_list, plane, tolerances):
     """Index of the first GeounedSurface plane of `plane_list` that is the same oriented plane as `plane`, else None."""
     for i, other in enumerate(plane_list):
@@ -269,7 +298,7 @@ def build_roundC_params(rc_list, *, tolerances):
     extra_planes = []
     var_id = 0
 
-    for cyl, p1, p2, gpa, config_orientation in rc_list:
+    for cyl, p1, p2, gpa, corner_points, config_orientation in rc_list:
         config, fwd_corner = config_orientation
         cylOnly = GeounedSurface(("CylinderOnly", (cyl.Surface.Center, cyl.Surface.Axis, cyl.Surface.Radius, 1.0, 1.0)))
         var_id += 1
@@ -315,7 +344,18 @@ def build_roundC_params(rc_list, *, tolerances):
         else:
             plane_list.append(gp1)
             rc_planes.append(p2)
-        params = (gcyl, (gp1, gp2), config)
+
+        # The real tangent edges (one per plane) and a point on the
+        # cylinder's own real, un-oversized face -- found here, from the
+        # same real `cyl`/`p1`/`p2` face objects this function already
+        # has in scope, purely to be carried forward on RoundCornerParams
+        # for the "sewing composite surface" branch's own construction
+        # (geo/{occ,ocp}/sewn_composite.py::Gmake_sewn_round_corner_cylinder)
+        # -- never recomputed analytically, point 3 of that design.
+        edge1 = _first_common_edge(cyl, p1)
+        edge2 = _first_common_edge(cyl, p2)
+        cyl_hint = cyl.CenterOfMass
+        params = (gcyl, (gp1, gp2), config, edge1, edge2, cyl_hint)
 
         orientation = "Forward" if fwd_corner else "Reversed"
         rc = GeounedSurface(("RoundCorner", params, orientation))
@@ -355,7 +395,7 @@ def build_roundC_params(rc_list, *, tolerances):
         closed_set = True
         for p in rc_planes:
             count = 0
-            for cyl, p1, p2, _, _ in rc_list:
+            for cyl, p1, p2, _, _, _ in rc_list:
                 if surface_geometry.is_same_plane_surface(p1.Surface, p.Surface, tolerances) or surface_geometry.is_same_plane_surface(p2.Surface, p.Surface, tolerances):
                     count += 1
                     if count == 2:
@@ -381,7 +421,25 @@ def build_roundC_params(rc_list, *, tolerances):
             for p in extra_planes:
                 if _index_of_plane(convexity_planes, p, tolerances) is None:
                     convexity_planes.append(p)
-            multi_round, orientation = surface_geometry.convex_planes(convexity_planes, cyl.Surface.Axis, closed_set)
+
+            # Orientation still comes from the bounding planes -- same
+            # centroid + reference-direction formula convex_planes itself
+            # uses, kept here since it's unaffected by whether the group
+            # turns out convex or not (that part is now points-based,
+            # below).
+            center = convexity_planes[0].Surf.Position
+            for p in convexity_planes[1:]:
+                center = center + p.Surf.Position
+            center = center / len(convexity_planes)
+            ref = convexity_planes[0].Surf.Position - center
+            ref = (ref - cyl.Surface.Axis * ref.dot(cyl.Surface.Axis)).normalized()
+            orientation = "Forward" if convexity_planes[0].Surf.Axis.dot(ref) < 0 else "Reversed"
+            if len(convexity_planes) < 3 and closed_set:
+                # see convex_planes's own docstring for this exact case
+                orientation = "Reversed"
+
+            point_sets = [corner_points for _, _, _, _, corner_points, _ in rc_list]
+            multi_round = surface_geometry.convex_round_corner_points(point_sets, cyl.Surface.Axis)
 
         if multi_round:
             if len(plane_list) > 1:
@@ -493,8 +551,37 @@ def build_can_params(cs, *, tolerances):
 
     bsurf = []
     sid = 0
+    # The real edges shared between the cylinder (cyl_in, possibly a
+    # merged ShellFaceGu) and each closing surface -- carried forward on
+    # CanParams for the "sewing composite surface" branch's own
+    # construction (geo/{occ,ocp}/sewn_composite.py::Gmake_sewn_can)
+    # instead of build_complex_shape, mirroring build_tcone_params's own
+    # Edge1/Edge2. Captured for every branch, including Plane (which
+    # otherwise never needs the real edges for its own boolean-algebra
+    # construction below).
+    edge_lists = []
+    # The closing face `s`'s own COMPLETE real boundary (every edge of
+    # the actual face in the solid, not just the one shared with the
+    # cylinder) -- also carried forward on CanParams, for the same
+    # sewing branch's own cap construction. Confirmed directly by the
+    # user, 2026-10-26: a cone (or any other) closing surface's real
+    # face in the solid already encodes its own true extent exactly
+    # (a frustum's own 2 real circular edges, or a genuine apex vertex
+    # if the face really does narrow to a point) -- reusing it exactly
+    # is simpler and more robust than reconstructing a pole/apex
+    # boundary analytically (which the sewing branch tried first, see
+    # geo/ocp/sewn_composite.py's own module docstring, and which the
+    # existing boolean-definition code below never needed either: a
+    # Can's own cone branch always closes the region with an
+    # additional PLANE -- `cone_apex_plane`/`_closing_plane` -- never
+    # by treating the apex as a topological boundary).
+    face_edge_lists = []
     for s, r, omit in (sr1, sr2):
         if type(s.Surface) is GPlane:
+            if shell:
+                edges, _ = commonEdge(cyl_in, s, outer1_only=True, outer2_only=False)
+            else:
+                edges = commonEdge(cyl, s, outer1_only=True, outer2_only=False)
             normal = -s.Surface.Axis if s.Orientation == "Forward" else s.Surface.Axis
             if r == "OR":
                 normal = -normal  # plane axis toward cylinder center
@@ -604,6 +691,8 @@ def build_can_params(cs, *, tolerances):
                 orientation = "Reversed" if s.Orientation == "Forward" else "Forward"
             gs = GeounedSurface(("Sphere", (sphOnly, pa), orientation))
 
+        edge_lists.append(edges)
+        face_edge_lists.append(s.Edges)
         bsurf.append((gs, r))
 
     cylOnly = GeounedSurface(("CylinderOnly", (cyl.Surface.Center, cyl.Surface.Axis, cyl.Surface.Radius, 1.0, 1.0)))
@@ -611,7 +700,16 @@ def build_can_params(cs, *, tolerances):
     cylOnly.bVar = BoolVariable(sid)
     gcyl = GeounedSurface(("Cylinder", (cylOnly, None), cyl.Orientation))
 
-    return (gcyl, bsurf[0], bsurf[1], cyl.Orientation)
+    return (
+        gcyl,
+        bsurf[0],
+        bsurf[1],
+        cyl.Orientation,
+        edge_lists[0],
+        edge_lists[1],
+        face_edge_lists[0],
+        face_edge_lists[1],
+    )
 
 
 def build_tcone_params(ks):
@@ -623,8 +721,23 @@ def build_tcone_params(ks):
         kne = kne_in.Faces[0]
 
     bsurf = []
+    # The real edges shared between the cone (kne_in, possibly a merged
+    # ShellFaceGu if the cone face was split into several pieces) and
+    # each closing plane -- a TCone's own closing surface is always a
+    # plane (get_tcone_surfaces already rejects anything else), and its
+    # real boundary with the cone is always a single closed, planar
+    # curve (a circle, or an ellipse for an oblique closing plane),
+    # possibly represented as more than one edge segment. Found here,
+    # from the same real `kne_in`/`s` face objects this function already
+    # has in scope, purely to be carried forward on TConeParams for the
+    # "sewing composite surface" branch's own construction
+    # (geo/{occ,ocp}/sewn_composite.py::Gmake_sewn_tcone) -- never
+    # recomputed analytically, the same point 3 of that design already
+    # used for RoundCorner/MultiPlane.
+    edge_lists = []
     sid = 0
     for s, r, omit in (p1, p2):
+        edge_lists.append(_common_edges(kne_in, s, outer2_only=False))
         normal = -s.Surface.Axis if s.Orientation == "Forward" else s.Surface.Axis
         if r == "OR":
             normal = -normal  # plane axis toward cone center
@@ -639,37 +752,94 @@ def build_tcone_params(ks):
     sid += 1
     coneOnly.bVar = BoolVariable(sid)
     gcone = GeounedSurface(("Cone", (coneOnly, None, None), kne.Orientation))
-    return (gcone, bsurf[0], bsurf[1])
+    return (gcone, bsurf[0], bsurf[1], edge_lists[0], edge_lists[1])
+
+
+def _multiplane_chain_order(n, dedup_adjacency):
+    """`(ordered_plane_indices, ordered_edges)` if the real adjacency
+    graph on the `n` deduplicated planes (`dedup_adjacency`: `{(i, j):
+    edge}`, `i < j`, one entry per real junction edge between 2
+    DISTINCT deduplicated planes) is a single simple OPEN CHAIN
+    (a path) through every one of the `n` planes -- the "sewing
+    composite surface" branch's own prerequisite for building the
+    MultiPlane's `.shape` by sewing (`build_shape_functions.py::
+    makeMultiPlanes`, `geo/{occ,ocp}/sewn_composite.py::
+    Gmake_sewn_multiplane_chain`) instead of the box-cut cascade.
+
+    `None` for any other real topology: a plane touched by more than 2
+    real neighbors (a branching/star junction), a closed ring (every
+    node degree 2, but `len(dedup_adjacency) == n`, not `n - 1`), or a
+    disconnected group (shouldn't normally occur -- `multiplane`'s own
+    walk only ever grouped these planes together because they ARE all
+    connected -- kept as a defensive `None`, not an assumption)."""
+    neighbors = {i: [] for i in range(n)}
+    for (i, j), e in dedup_adjacency.items():
+        neighbors[i].append((j, e))
+        neighbors[j].append((i, e))
+
+    if n < 2 or len(dedup_adjacency) != n - 1:
+        return None
+    if any(len(v) > 2 for v in neighbors.values()):
+        return None
+
+    endpoints = [i for i, v in neighbors.items() if len(v) <= 1]
+    if len(endpoints) != 2:
+        return None
+
+    order = [endpoints[0]]
+    edges_order = []
+    visited = {endpoints[0]}
+    current = endpoints[0]
+    while len(order) < n:
+        nxt = next((item for item in neighbors[current] if item[0] not in visited), None)
+        if nxt is None:
+            return None  # disconnected -- not a single chain through every plane
+        order.append(nxt[0])
+        edges_order.append(nxt[1])
+        visited.add(nxt[0])
+        current = nxt[0]
+
+    return order, edges_order
 
 
 def build_multip_params(plane_list, *, tolerances):
 
     planeparams = []
+    plane_dedup_index = []
     edges = []
-    vertexes = []
+    material_hints = []
 
     for p in plane_list:
         # plane = PlaneGu(p)
         # planeparams.append((plane.Position, plane.Axis, plane.dim1, plane.dim2))
         normal = -p.Surface.Axis if p.Orientation == "Forward" else p.Surface.Axis
         gp = GeounedSurface(("Plane", (p.Surface.Position, normal, 1.0, 1.0)))
-        same = False
-        for pp in planeparams:
+        same_index = None
+        for k, pp in enumerate(planeparams):
             if surface_geometry.is_same_plane_surface(pp.Surf, gp.Surf, tolerances):
-                same = True
+                same_index = k
                 break
-        if not same:
+        if same_index is None:
             planeparams.append(gp)
+            material_hints.append(p.CenterOfMass)
+            same_index = len(planeparams) - 1
+        plane_dedup_index.append(same_index)
 
     ajdacent_planes = [[] for i in range(len(plane_list))]
+    dedup_adjacency = {}
     for i, p1 in enumerate(plane_list):
-        for j, p2 in enumerate(plane_list[i + 1 :]):
+        for j, p2 in enumerate(plane_list[i + 1 :], start=i + 1):
             Edges = commonEdge(p1, p2)
             if Edges:
                 e = Edges[0]
                 edges.append(e)
                 ajdacent_planes[i].append((j, e))
                 ajdacent_planes[j].append((i, e))
+                di, dj = plane_dedup_index[i], plane_dedup_index[j]
+                if di != dj:
+                    key = (min(di, dj), max(di, dj))
+                    if key not in dedup_adjacency:
+                        dedup_adjacency[key] = e
 
     vertex_list = []
     for i, e1 in enumerate(edges):
@@ -688,4 +858,21 @@ def build_multip_params(plane_list, *, tolerances):
         if n > 0:
             vertexes.append((v, n + 1))
 
-    return (planeparams, edges, vertexes)
+    # "sewing composite surface" branch: a simple open chain through
+    # every deduplicated plane can be sewn directly
+    # (Gmake_sewn_multiplane_chain) instead of the box-cut cascade --
+    # see build_shape_functions.py::makeMultiPlanes. None of these 3
+    # lists is built (chain_planes/chain_edges/chain_hints stay None)
+    # when the real topology isn't a simple chain (branching, closed
+    # ring, ...); makeMultiPlanes falls back to the original
+    # construction in that case.
+    chain = _multiplane_chain_order(len(planeparams), dedup_adjacency)
+    if chain is None:
+        chain_planes = chain_edges = chain_hints = None
+    else:
+        order, edges_order = chain
+        chain_planes = [planeparams[idx] for idx in order]
+        chain_hints = [material_hints[idx] for idx in order]
+        chain_edges = edges_order
+
+    return (planeparams, edges, vertexes, chain_planes, chain_edges, chain_hints)

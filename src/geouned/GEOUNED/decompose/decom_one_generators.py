@@ -4,9 +4,13 @@
 
 import logging
 
+from ...boolean_utils.boolean_function import evaluate_three_valued
+from ..utils.build_region.build_region import get_cell_object
 from .generators import get_surfaces
 from ...geo import (
-    CAD_ENGINE,
+    STRICT_EXCEPTIONS,
+    STRICT_LEVEL_CANDIDATE,
+    STRICT_LEVEL_REPAIR,
     GCompound,
     GSolid,
     Gheal_topology,
@@ -14,13 +18,11 @@ from ...geo import (
     Gsolid_max_tolerance,
     Gspline_surface,
     Gsplit,
+    Gsubstitute_spline_quadrics,
     Gtrim_overlapping_coplanar_faces,
     is_sliver_solid,
     merge_sliver_pieces,
 )
-
-if CAD_ENGINE != "freecad":
-    from ...geo import Gsubstitute_spline_quadrics
 from ...geo.constants import (
     FACE_PROBE_BISECTION_STEPS,
     MAX_REPAIR_VOLUME_REL_CHANGE,
@@ -65,7 +67,8 @@ def split_surfaces(solid, options, tolerances):
             if _fix_result_is_sane(fixed_s, s.Volume):
                 s = fixed_s
         except Exception:
-            pass
+            if STRICT_EXCEPTIONS & STRICT_LEVEL_REPAIR:
+                raise
         # A boolean cut landing exactly tangent to a pre-existing surface
         # can leave a residual "phantom" face duplicating part of a real
         # neighboring face -- `generic_split`'s own recursive cuts can
@@ -87,7 +90,32 @@ def split_surfaces(solid, options, tolerances):
                 if repaired is not None:
                     s = repaired
         except Exception:
-            pass
+            if STRICT_EXCEPTIONS & STRICT_LEVEL_REPAIR:
+                raise
+        # Same reasoning as the overlapping-coplanar-faces check just
+        # above: `generic_split`'s own entry-point substitution attempt
+        # (this same file, top of `generic_split`) only ever runs ONCE,
+        # before that fragment's candidate search starts -- a candidate
+        # that fails partway through (BOPAlgo_Splitter can corrupt a
+        # solid's own native shape as a side effect of merely attempting
+        # a split, see generic_split's own comment on this) can still
+        # leave a face that re-approximates to an unsupported surface
+        # type, with no further opportunity to retry before this piece
+        # becomes a final, returned leaf. Confirmed live, 2026-10-28,
+        # Mixed/base_all8_to_cylinder.stp: one of its own torus-adjacent
+        # faces (already correctly substituted at load time, see
+        # GeounedSolid.__init__'s own matching fix) came back unresolved
+        # in exactly one of 42 final pieces, later crashing
+        # merge_same_surface_faces (cell_definition.py) with the same
+        # arc_extent failure this whole investigation started from.
+        try:
+            if Gspline_surface(s.__native__):
+                substituted, resolved = Gsubstitute_spline_quadrics(s, tolerances)
+                if resolved:
+                    s = substituted
+        except Exception:
+            if STRICT_EXCEPTIONS & STRICT_LEVEL_REPAIR:
+                raise
         fixed_solids.append(s)
 
     # A thin sliver that survived Gsplit's own repair cascade (see
@@ -138,7 +166,21 @@ def split_surfaces(solid, options, tolerances):
     return comp
 
 
-def _tool_classifier(surf):
+def _evaluate_cell_definition(cell, point):
+    """`point -> bool`, evaluating `cell`'s own registry-free boolean
+    `definition` (`build_region.build_region.get_cell_object`'s own
+    return) by classifying `point` against each of `cell.surfaces`'
+    analytic descriptors directly (`CellSurface.is_inside`) -- the exact
+    same self-contained mechanism `build_complex_shape`'s own
+    `BuildDepth` cascade already evaluates a candidate region with, just
+    without building any native shape at all. Used by `_tool_classifier`
+    for the composite types whose own `.shape` is no longer a genuine
+    closed solid (see that function's own docstring)."""
+    values = {sid: s.is_inside(point) for sid, s in cell.surfaces.items()}
+    return evaluate_three_valued(cell.definition, values) is True
+
+
+def _tool_classifier(surf, tolerances):
     """A `point -> bool` callable for `surf`'s own already-built
     `.shape`, used by `_some_real_candidate_should_have_split` to decide
     which side of this real candidate a sampled point falls on.
@@ -158,17 +200,41 @@ def _tool_classifier(surf):
     "one-sided" answer on testing/inputSTEP/BC.stp's own Plane
     candidates only because that fragment is genuinely irreducible
     anyway. Cylinder/Cone/Sphere/Torus and the composite Can/TCone/
-    RoundCorner/MultiRoundCorner/MultiPlane types all build a real,
-    closed solid for `.shape` (confirmed by direct inspection of each
-    branch in `geouned_classes.py::GeounedSurface.build_surface` and, for
-    MultiPlane, `build_shape_functions.py::makeMultiPlanes`'s own
-    `Gmake_solid(Gmake_shell(cutfaces))`), so `is_inside` is correct for
-    every one of them -- only Plane needs the direct half-space formula
-    instead."""
+    MultiRoundCorner types all build a real, closed solid for `.shape`
+    (confirmed by direct inspection of each branch in
+    `geouned_classes.py::GeounedSurface.build_surface`), so `is_inside`
+    is correct for every one of them.
+
+    RoundCorner and MultiPlane are the odd ones out, same reasoning as
+    Plane but for a different cause: since the "sewing composite
+    surface" branch (2026-10-25), their own `.shape` is a deliberately
+    OVERSIZED, OPEN shell (sewn from the composite's real component
+    faces, bigger than the solid being cut -- see
+    `build_shape_functions.py::makeRoundCorner`/`makeMultiPlanes`'s own
+    docstrings), not a genuine closed solid bounding the composite's own
+    real region any more -- `is_inside` on it would be just as
+    meaningless as on Plane's own bare face. Each gets its own direct
+    classifier instead, reusing the REAL region formula rather than
+    re-deriving an approximation:
+    - RoundCorner: `get_cell_object` already builds the exact same
+      registry-free `(definition, surfaces)` pair `build_complex_shape`
+      used to build the old closed solid from -- evaluating it directly
+      with each component's own analytic `is_inside` is the same
+      classification the old solid gave, with no native shape involved.
+    - MultiPlane: `MetaSurfacesDict.add_multiPlane` confirms its own
+      region is a plain OR across every component plane's own signed
+      half-space (`BoolSurface.add` chained once per plane) -- no
+      registry needed to reproduce that directly."""
     if surf.Type == "Plane":
         position = surf.Surf.Position
         axis = surf.Surf.Axis
         return lambda p: (p - position).dot(axis) > 0
+    if surf.Type == "MultiPlane":
+        planes = surf.Surf.Planes
+        return lambda p: any((p - mp.Surf.Position).dot(mp.Surf.Axis) > 0 for mp in planes)
+    if surf.Type == "RoundCorner":
+        cell = get_cell_object(surf, tolerances)
+        return lambda p: _evaluate_cell_definition(cell, p)
     tool_solid = GSolid(surf.shape)
     return lambda p: tool_solid.is_inside(p)
 
@@ -222,6 +288,8 @@ def _face_anchored_points(solid):
         try:
             outward = face.orientation_outward(solid)
         except Exception:
+            if STRICT_EXCEPTIONS & STRICT_LEVEL_REPAIR:
+                raise
             continue
         u_min, u_max, v_min, v_max = face.ParameterRange
         for iu in range(STUCK_FRAGMENT_PROBE_GRID):
@@ -234,6 +302,8 @@ def _face_anchored_points(solid):
                     point = face.value_at(u, v)
                     normal = face.normal_at(u, v)
                 except Exception:
+                    if STRICT_EXCEPTIONS & STRICT_LEVEL_REPAIR:
+                        raise
                     continue
                 inward = -normal if outward else normal
                 d = length0
@@ -246,7 +316,7 @@ def _face_anchored_points(solid):
     return points
 
 
-def _some_real_candidate_should_have_split(solid, surfaces):
+def _some_real_candidate_should_have_split(solid, surfaces, tolerances):
     """Independent, geometric ground truth for "did at least one of the
     REAL candidates `generic_split` just exhausted genuinely divide
     `solid`'s own material, even though BOPAlgo_Splitter reported no
@@ -297,7 +367,7 @@ def _some_real_candidate_should_have_split(solid, surfaces):
     if not points:
         return False
     for surf in surfaces:
-        classify = _tool_classifier(surf)
+        classify = _tool_classifier(surf, tolerances)
         in_n = sum(1 for p in points if classify(p))
         out_n = len(points) - in_n
         if in_n >= STUCK_FRAGMENT_PROBE_MIN_COUNT and out_n >= STUCK_FRAGMENT_PROBE_MIN_COUNT:
@@ -392,9 +462,8 @@ def generic_split(solid, options, tolerances, loop=0, healed=False):
     # export_csg) -- a real d1suned run on the result still loses 10
     # particles, a separate, not-yet-investigated boundary/adjacency gap
     # in the written cell definition, unrelated to spline detection
-    # itself. freecad has no equivalent (occ/ocp only, matching every
-    # other spline-quadric feature).
-    if CAD_ENGINE != "freecad" and Gspline_surface(solid.__native__):
+    # itself.
+    if Gspline_surface(solid.__native__):
         substituted, resolved = Gsubstitute_spline_quadrics(solid, tolerances)
         if resolved:
             solid = substituted
@@ -431,16 +500,9 @@ def generic_split(solid, options, tolerances, loop=0, healed=False):
     # misbehave. Fixed by resetting BOTH the tolerance AND re-running the
     # same validity fix already used once at the top of this function,
     # before every new candidate is tried, not just once at the top.
-    # freecad has no equivalent tolerance-reset primitive
-    # (Gsolid_set_tolerance) yet -- occ/ocp only, matching every other
-    # native-tolerance-inspection feature in this cascade; its own `.fix()`
-    # re-run still applies there since it's engine-agnostic.
-    if CAD_ENGINE != "freecad":
-        from ...geo import Gsolid_set_tolerance
+    from ...geo import Gsolid_set_tolerance
 
-        original_tolerance = Gsolid_max_tolerance(solid)
-    else:
-        original_tolerance = None
+    original_tolerance = Gsolid_max_tolerance(solid)
 
     # Candidate-surface detection (cutting planes, MultiPlane/Can/TCone/
     # RoundCorner masters, ...) must judge a face's own min_area/
@@ -487,8 +549,7 @@ def generic_split(solid, options, tolerances, loop=0, healed=False):
     # accepted immediately.
     fallback_solids = None
     for surf in get_surfaces(solid, omitfaces, scaled_tolerances, options, meta_surface=options.meta_surfaces):
-        if original_tolerance is not None:
-            Gsolid_set_tolerance(solid, original_tolerance)
+        Gsolid_set_tolerance(solid, original_tolerance)
         if not solid.is_valid():
             fixed = solid.fix(tolerances.fix_tolerance)
             if fixed.is_valid():
@@ -525,6 +586,8 @@ def generic_split(solid, options, tolerances, loop=0, healed=False):
                     "cell's boolean expression."
                 )
         except Exception as e:
+            if STRICT_EXCEPTIONS & STRICT_LEVEL_CANDIDATE:
+                raise
             comsolid_solids = [solid]
             logger.info(f"Failed to build or split base with {surf.Type} surface: {e}")
 
@@ -611,6 +674,8 @@ def generic_split(solid, options, tolerances, loop=0, healed=False):
         try:
             fixed = solid.fix(tolerances.fix_tolerance)
         except Exception:
+            if STRICT_EXCEPTIONS & STRICT_LEVEL_REPAIR:
+                raise
             fixed = solid
         # .fix() is a no-op for the large majority of genuinely-stuck
         # fragments (measured directly, 2026-10-09, on
@@ -661,12 +726,14 @@ def generic_split(solid, options, tolerances, loop=0, healed=False):
                 try:
                     surf.build_surface(bbox, tolerances, forward=True)
                 except Exception:
+                    if STRICT_EXCEPTIONS & STRICT_LEVEL_CANDIDATE:
+                        raise
                     continue
                 if surf.shape is not None:
                     fresh_tools.append(surf)
         else:
             fresh_tools = []
-        if fresh_tools and _some_real_candidate_should_have_split(fixed, fresh_tools):
+        if fresh_tools and _some_real_candidate_should_have_split(fixed, fresh_tools, tolerances):
             rebuilt = Gheal_topology(fixed)
             if rebuilt is not None:
                 try:
@@ -675,6 +742,8 @@ def generic_split(solid, options, tolerances, loop=0, healed=False):
                     # no worse off than not having tried.
                     return generic_split(rebuilt, options, tolerances, loop, healed=True)
                 except Exception:
+                    if STRICT_EXCEPTIONS & STRICT_LEVEL_REPAIR:
+                        raise
                     logger.info("STEP round-trip heal retry failed; keeping the original fragment")
 
     if not new_split and fallback_solids is not None:

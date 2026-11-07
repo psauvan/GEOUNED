@@ -34,11 +34,13 @@ from ...geo.constants import (
     PARAM_ANGLE_TOL,
     POINT_POINT_TOL,
     REL_DIST_TOL,
+    EDGE_CURVATURE_TOL,
     SIDE_FRACTION_GAP_MIN,
     SPLINE_PLANARITY_ANGLE,
+    SPLINE_PLANARITY_OUTLIER_LENGTH_FRAC,
     WINDING_ANGLE_TOL,
 )
-from ...geo.surface_geometry import axes_parallel, axes_perpendicular, axes_same_direction
+from ...geo.surface_geometry import axes_parallel, axes_perpendicular, axes_same_direction, is_same_torus_surface
 
 
 class reversedCCP:
@@ -161,7 +163,7 @@ def get_adjacent_cylplane(cyl, Faces, cornerPlanes=True, axial_bounds=None, *, t
 
         planes = []
         for e in cyl.OuterWire.Edges:
-            if type(Gclassify_curve(e)) is not GLine:
+            if not edge_1D(e): # good
                 continue
             result = other_face_edge(e, cyl, Faces, outer_only=True, skip_slivers=True, tolerances=tolerances)
             if result is None:
@@ -1079,6 +1081,21 @@ def gen_plane_cylinder(face_or_shell):
     else:
         normal = cross.normalized()
 
+    # `vmid`, the straight-line chord midpoint of V1/V2, is deliberately
+    # NOT re-projected onto the real cylinder (tried 2026-11-05, reverted
+    # 2026-11-06): the sagitta direction (chord midpoint -> true circle
+    # point) is PARALLEL to `normal` here, not perpendicular to it (both
+    # lie along the chord's own perpendicular bisector, by the isoceles
+    # triangle axis-V1-V2) -- so shifting `vmid` that way moves the plane
+    # itself to a different, parallel one that no longer passes through
+    # the real boundary points V1/V2 at all, instead of landing on the
+    # same plane through a different point on it (which IS what happens
+    # moving along the chord line itself, see `get_additional_corner_
+    # plane`'s own docstring for the same distinction). Confirmed live:
+    # this reprojection caused a severe, corpus-wide d1suned regression
+    # across many unrelated RevCC/RoundCorner fixtures (e.g.
+    # RevCC_regression/modelcell_cut1_piece51_lost_particles.stp going
+    # from 0.3 sigma to 44.8 sigma) when it was in place.
     plane = GeounedSurface(("Plane", (vmid, normal, 1, 1)))
 
     return plane
@@ -1860,7 +1877,30 @@ def merge_same_surface_faces(face_in, solidFaces, *, tolerances):
             continue
         if current_face.Area < min_area:
             continue
-        if is_same_surface(face_in.Surface, current_face.Surface, tolerances=tolerances):
+        # A self-intersecting (degenerate) torus's inner and outer sheets
+        # are two genuinely distinct faces that happen to satisfy the
+        # same implicit surface equation -- is_same_surface's own generic
+        # dispatch (check_a_sign=False, the right default for CSG-surface
+        # REGISTRATION, where both sheets correctly write as one MCNP/
+        # OpenMC surface) must NOT be used here: this function groups
+        # physically-connected same-surface FACE FRAGMENTS, the exact
+        # same role SolidGu.same_torus_surf already uses check_a_sign=True
+        # for. Confirmed live, 2026-10-28 (Mixed/base_all8_to_cylinder.
+        # stp): a degenerate torus (MinorRadius=55 > MajorRadius=6.1)
+        # contributes one inner-sheet and one outer-sheet face, each
+        # 295.17mm^2 -- grouping them here (the old, unconditional
+        # is_same_surface call did) merges two faces whose combined U
+        # range spans the SAME nominal 2*pi-periodic domain for two
+        # different sheets, not one continuous arc -- ShellFaceGu.
+        # _U_parameter_faces's own arc_extent call correctly rejects
+        # stitching them, crashing merge_same_surface_faces's own real
+        # caller (cell_definition.py::simple_solid_definition) on this
+        # piece.
+        if type(face_in.Surface) is GTorus and type(current_face.Surface) is GTorus:
+            same = is_same_torus_surface(face_in.Surface, current_face.Surface, tolerances, check_a_sign=True)
+        else:
+            same = is_same_surface(face_in.Surface, current_face.Surface, tolerances=tolerances)
+        if same:
             same_surface.append(current_face)
 
     if len(same_surface) > 1:
@@ -1868,7 +1908,9 @@ def merge_same_surface_faces(face_in, solidFaces, *, tolerances):
         sameIndex.insert(0, 0)
         connected_faces = [same_surface[i] for i in sameIndex]
         if len(connected_faces) > 1:
-            return ShellFaceGu(connected_faces)
+            shell = ShellFaceGu(connected_faces)
+            shell.Indexes = {f.Index for f in connected_faces}
+            return shell
 
     return face_in
 
@@ -2074,13 +2116,26 @@ def edge_1D(edge):
         return False
     p0, p1 = edge.ParameterRange
     pe = 0.5 * (p1 + p0)
-    return edge.curvature(pe) < NUMERIC_TOL
+    return edge.curvature(pe) < EDGE_CURVATURE_TOL
 
 
 def spline_2D(edge):
+    """True if `edge` (a BSpline) lies in a single plane -- statistically:
+    a knot whose own binormal deviates from the first knot's beyond
+    SPLINE_PLANARITY_ANGLE is an "outlier", but the edge is still
+    accepted as planar when the outliers' own combined contribution --
+    the arc-length segments bordering them -- stays within
+    SPLINE_PLANARITY_OUTLIER_LENGTH_FRAC of the edge's own total length.
+    A real terminal kink (the reconstruction artifact of a boolean cut)
+    can pack several knots into a vanishingly small physical span right
+    at one end of the curve; rejecting the whole edge over a couple of
+    knots that together cover a negligible fraction of its real length
+    would throw away a genuinely planar edge over noise, not a real
+    bend. See SPLINE_PLANARITY_OUTLIER_LENGTH_FRAC's own docstring for
+    the real fixture this was measured against."""
     knots = edge.knots()
 
-    if edge.curvature(knots[0]) < NUMERIC_TOL:
+    if edge.curvature(knots[0]) < EDGE_CURVATURE_TOL:
         return False  # straight line
 
     d0 = edge.derivative1_at(knots[0])
@@ -2089,13 +2144,25 @@ def spline_2D(edge):
 
     norm_0 = d0.cross(edge.normal_at(knots[0])).normalized()
 
-    for k in knots[1:]:
+    points = [edge.value_at(k) for k in knots]
+    gaps = [(points[i + 1] - points[i]).length for i in range(len(points) - 1)]
+    total_length = sum(gaps)
+    if total_length < POINT_POINT_TOL:
+        return True  # degenerate-length curve; nothing to measure
+
+    outlier_knots = set()
+    for i, k in enumerate(knots[1:], start=1):
         # check if derivative orthogonal to curve normal vector
         dk = edge.derivative1_at(k)
         normal_k = dk.cross(edge.normal_at(k)).normalized()
         if not axes_parallel(normal_k, norm_0, SPLINE_PLANARITY_ANGLE):
-            return False
-    return True
+            outlier_knots.add(i)
+
+    if not outlier_knots:
+        return True
+
+    outlier_length = sum(gaps[i] for i in range(len(gaps)) if i in outlier_knots or (i + 1) in outlier_knots)
+    return outlier_length / total_length <= SPLINE_PLANARITY_OUTLIER_LENGTH_FRAC
 
 
 def get_shell_UV_nodes(face_or_shell):
@@ -2147,6 +2214,67 @@ def tessellate_face(face):
 
 
 def get_additional_corner_plane(cylinder):
+    """Build the "additional" closing plane a degenerate RoundCorner
+    corner needs when its own 2 real bounding planes are really the same
+    one (see `get_roundcorner_surfaces`'s own `gpa` construction) --
+    deliberately through the CHORD midpoint of the corner's own 2 real
+    tangent points (`pos1`/`pos2`), not re-projected onto the cylinder's
+    own true circle.
+
+    This matters because this plane's normal (`paxis = z x r12`) is
+    perpendicular to the chord `pos1-pos2` itself -- ANY point on the
+    line through `pos1`/`pos2` defines the identical plane, and the
+    chord midpoint is simply the most natural one of those. The
+    composite's own region algebra (`round_corner_region`/
+    `multi_round_corner_region`, `basic_functions_part1.py`) ANDs/ORs
+    this plane directly with the cylinder term to reconstruct the
+    fillet's own circular-segment wedge shape -- exactly the same
+    chord-plus-arc combination every genuine 2-plane RoundCorner's own 2
+    REAL planes already rely on, each passing through its own tangent
+    point.
+
+    Moving this plane off the chord was tried twice, both reverted:
+    2026-11-05, re-projecting `point` straight onto the circle (along the
+    chord's own perpendicular bisector) silently breaks that algebra --
+    confirmed live, RoundCorners/rrc21.stp/rrc22.stp, both regressed from
+    1.2 sigma to 33.8/31-ish sigma with the cylinder's own R=6 (resp.
+    similar) face correctly present in every other respect. 2026-11-06,
+    found and fixed the actual geometric reason why: the sagitta
+    direction (chord midpoint -> true circle point) is PARALLEL to this
+    plane's own normal here, not perpendicular to it (both lie along the
+    same perpendicular bisector, by the isoceles triangle center-pos1-
+    pos2) -- so re-projecting moves the plane itself to a different,
+    parallel one that no longer passes through the real tangent points
+    pos1/pos2 at all, rather than landing on the same plane through a
+    different point on it (which is what moving ALONG the chord line
+    itself would do). The identical mistake, made for the same reason,
+    was also tried and reverted in this function's own sibling,
+    `gen_plane_cylinder` just above -- that reprojection caused a severe,
+    corpus-wide d1suned regression across many unrelated RevCC/
+    RoundCorner fixtures having nothing to do with either rrc21.stp or
+    the original base_all8_to_cylinder.stp motivation (e.g.
+    RevCC_regression/modelcell_cut1_piece51_lost_particles.stp going
+    from 0.3 sigma to 44.8 sigma), caught only by re-running the FULL
+    `test_models` corpus (175 files) through both GEOUNED and d1suned --
+    the narrower n_pieces/volume/composite_counts differential used
+    earlier in the same investigation had already missed it once, the
+    same way it missed rrc21.stp's own wrong algebra despite a correct
+    piece count.
+
+    Confirmed `get_additional_corner_plane`'s own tangency "fix" was
+    never actually load-bearing for the original `Mixed/
+    base_all8_to_cylinder.stp` sliver bug either: with BOTH this
+    function and `gen_plane_cylinder` fully reverted to the plain chord
+    construction (no reprojection anywhere), that fixture already
+    decomposes with 0 slivers -- the sagitta-reprojection "fix" was a
+    solution to a problem that either never existed at this call site or
+    was already independently resolved elsewhere in the same session's
+    broader work.
+
+    `pos1`/`pos2` are NOT assumed to lie at a cylindrically-symmetric
+    pair of angles (any real angular span works, since this just needs 2
+    real points ON the cylinder -- no sagitta correction belongs here at
+    all, regardless of span)."""
 
     if type(cylinder) is ShellFaceGu:
         umin, umax = cylinder.U_parameter_range[:2]

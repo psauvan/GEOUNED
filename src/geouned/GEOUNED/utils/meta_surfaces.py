@@ -19,6 +19,7 @@ from .meta_surfaces_utils import (
     same_curve,
     eligible_plane,
     get_additional_corner_plane,
+    material_direction,
 )
 from ...geo.constants import PARAM_ANGLE_TOL, POINT_POINT_TOL
 from ...geo.surface_geometry import axes_parallel, axes_perpendicular
@@ -369,6 +370,89 @@ def _farthest_corner_plane_pair(cyl_shell, adjacent_planes):
     return best_pair
 
 
+def _edge_mid_point(edge):
+    """Point at the middle of edge's own parameter range -- for a straight
+    (GLine) edge this is just its geometric midpoint."""
+    first, last = edge.ParameterRange
+    return edge.value_at(0.5 * (first + last))
+
+
+def _edge_point_distance(edge, point, direction):
+    """Real 3D distance from `point` to the bounded edge `edge`: the
+    orthogonal projection when it falls within edge's own parameter
+    range, else the nearest of its two endpoints.
+    GeomAPI_ProjectPointOnCurve (behind GEdge.parameter) only searches
+    for an extremum within the curve's own trimmed range and raises
+    StdFail_NotDone when none exists there -- confirmed live, 2026-10-30,
+    Misc/PiezaDavid.stp, for a point whose true orthogonal foot falls
+    beyond one of edge's own ends."""
+    
+    try:
+        closest = edge.value_at(edge.parameter(point))
+    except Exception:
+        first, last = edge.ParameterRange
+        v0 = edge.value_at(first)
+        v1 = edge.value_at(last)
+        d0 = (point - v0).length
+        d1 = (point - v1).length
+        closest = v0 if d0 <= d1 else v1
+    vec = point - closest
+    if vec.dot(direction) < 0.0:
+        return -vec.length
+    else:
+        return vec.length
+    
+def _farthest_plane_point_from_edge(plane_face, edge, direction):
+    """Among the real vertices of plane_face's own OuterWire boundary
+    (not plane_face.ParameterRange's own corners -- plane_face's real
+    trimmed shape need not be a rectangle, so a ParameterRange corner can
+    fall outside the real face entirely, confirmed live, 2026-10-30,
+    RoundCorners/shed_part.stp), the one whose real 3D distance to
+    `edge` is maximum."""
+    best_point = None
+    best_dist = -1.0
+    for point in plane_face.OuterWire.OrderedVertexes:
+        dist = _edge_point_distance(edge, point, direction)
+        if dist > best_dist:
+            best_dist = dist
+            best_point = point
+    return best_point
+
+
+def _project_onto_axis_plane(point, axis, plane_point):
+    """Project `point` onto the plane through `plane_point` perpendicular
+    to `axis`."""
+    diff = point - plane_point
+    return point - diff.dot(axis) * axis
+
+
+def _edge_plane_perpendicular(edge, edge_point, plane_face):
+    """Vector perpendicular to `edge` and to `plane_face`'s own outward
+    normal (i.e. lying in plane_face's own plane, crossing `edge`),
+    oriented into plane_face's own material right next to `edge` -- the
+    direction `_farthest_plane_point_from_edge` needs to correctly pick
+    plane_face's own farthest boundary point.
+
+    A global reference such as plane_face.CenterOfMass is NOT safe here:
+    for a non-convex (or otherwise non-"simple") face, the centroid can
+    sit on the opposite side of `edge` from where the face actually
+    extends locally, next to this one edge. So this is computed purely
+    locally instead, from the edge's own orientation and the face's own
+    normal (N x T), reusing the same construction `material_direction`
+    already uses elsewhere in this module.
+
+    `edge` is the cylinder's own copy of the shared edge (see
+    get_adjacent_cylplane), not plane_face's -- its own Orientation flag
+    is only meaningful relative to the face that owns it, and is always
+    the OPPOSITE sense on the two faces that share one edge (the
+    standard 2-manifold rule). So the raw material_direction result
+    (computed as if `edge` belonged to plane_face) must be negated --
+    same reasoning/fix as region_sign's own "oposite of vect2 because
+    evaluated with e1 and not the edge corresponding to surface2"."""
+    vect, _ = material_direction(edge_point, plane_face, edge)
+    return -vect
+
+
 def get_roundcorner_surfaces(cylinder, Faces, cylinders_set, level=0, solid=None, *, tolerances):
 
     rc_list = []
@@ -398,6 +482,7 @@ def get_roundcorner_surfaces(cylinder, Faces, cylinders_set, level=0, solid=None
     else:
         ep1, ep2 = _farthest_corner_plane_pair(cyl_shell, adjacent_planes)
     p1, p2 = ep1[3], ep2[3]
+    e1, e2 = ep1[1], ep2[1]
 
     # cyl_plane_region_conf still takes the single seed `cylinder` (not the
     # shell) -- same pattern get_can_surfaces uses for its own per-endpoint
@@ -411,6 +496,23 @@ def get_roundcorner_surfaces(cylinder, Faces, cylinders_set, level=0, solid=None
 
     if switched:
         p1, p2 = p2, p1
+        e1, e2 = e2, e1
+
+    # 4 points, all lying in one common plane perpendicular to the
+    # cylinder's own axis (the exact height along the axis is arbitrary --
+    # here the height of e1/e2's own midpoints): the point of e1, the
+    # point of e2, and, for each corner plane, the point of that plane
+    # farthest from its own tangent edge, projected onto that same
+    # perpendicular plane.
+    axis = cyl_shell.Surface.Axis
+
+    point_e1 = _edge_mid_point(e1)
+    point_e2 = _edge_mid_point(e2)
+    dir1 = _edge_plane_perpendicular(e1, point_e1, p1)
+    dir2 = _edge_plane_perpendicular(e2, point_e2, p2)
+    point_p1 = _project_onto_axis_plane(_farthest_plane_point_from_edge(p1, e1, dir1), axis, point_e1)
+    point_p2 = _project_onto_axis_plane(_farthest_plane_point_from_edge(p2, e2, dir2), axis, point_e2)
+    corner_points = (point_p1, point_e1, point_e2, point_p2)
 
     """    
     AND_cyl_p1 = configuration & mask.p1_cyl == mask.p1_cyl
@@ -443,7 +545,20 @@ def get_roundcorner_surfaces(cylinder, Faces, cylinders_set, level=0, solid=None
         # exact touching edge/face get_adjacent_cylplane already found,
         # not cyl's own (possibly non-touching) edge.
         gpa = get_additional_corner_plane(cyl_shell)
-    rc_list.append((cylinder, p1, p2, gpa, (configuration, fwd_cyl)))
+    # cyl_shell (not the bare `cylinder`) is what every other consumer in
+    # this function already uses (U_parameter_range, get_adjacent_cylplane,
+    # axis, get_additional_corner_plane) -- passing the bare fragment here
+    # instead left RoundCornerParams.Edge1/Edge2 silently None whenever the
+    # real tangent edge with p1/p2 sits on a DIFFERENT fragment than the one
+    # `cylinder` happens to be, which in turn forced makeRoundCorner's own
+    # sewn-construction dispatch to fall back to build_complex_shape,
+    # producing a malformed, disconnected multi-shell tool. Confirmed live,
+    # Mixed/base_all8_to_cylinder.stp (a cylinder split into 2 unfused
+    # same-surface fragments by an earlier cut). Every downstream consumer
+    # of this tuple (build_roundC_params, next_roundCorner's own
+    # tangent_cut_plane call) is made ShellFaceGu-aware instead of carrying
+    # the stale bare face around as a second object.
+    rc_list.append((cyl_shell, p1, p2, gpa, corner_points, (configuration, fwd_cyl)))
 
     for newplane in (p1, p2):
         for edge in newplane.OuterWire.Edges:

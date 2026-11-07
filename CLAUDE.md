@@ -103,30 +103,52 @@ section above), but mirrors the same structure at a smaller scale.
 Engine-swappability (the original motivation for the attempt-1 ABC) is
 achieved at the **module** level instead of dependency injection:
 `geo/__init__.py` reads `GEOUNED_CAD_ENGINE` once at import time
-(`ocp` by default; `occ` for pythonocc-core/SWIG; `freecad` for the
-original `Part`/`BOPTools` implementation) and imports the matching
-engine package — the rest of GEOUNED never branches on the engine.
+(`ocp` by default; `occ` for pythonocc-core/SWIG) and imports the
+matching engine package — the rest of GEOUNED never branches on the
+engine. **The original third engine, `freecad` (`Part`/`BOPTools`), was
+removed entirely 2026-10-24** (branch `sewing-composite-surface`, see
+"Known open items" -> Shared/cross-cutting -> "sewing composite
+surface" below): once that work made it clear there was no remaining
+reason to keep it (FreeCAD's own bundled OCCT silently fails to split
+some solids OCP's/pythonocc-core's newer OCCT succeeds on — the
+project's own original motivating tangency bug — and every feature
+added since the migration had no FreeCAD equivalent to begin with),
+`geo/freecad/`, `GEOReverse/Modules/engine_dependency/_freecad_impl.py`,
+and every `CAD_ENGINE == "freecad"` branch across the whole package were
+deleted outright. `GEOUNED_CAD_ENGINE` now only accepts `"occ"`/`"ocp"`
+(raises `ValueError` otherwise) -- every `freecad`-specific detail
+still described elsewhere in this file (a third per-engine file split,
+a "freecad has no equivalent" aside, a 3-way test-suite comparison, ...)
+is historical, describing what was true at the time that entry was
+written, not the current state.
 
 Layout:
 
-- `geo/freecad/`, `geo/occ/`, `geo/ocp/` — one package per engine, each
-  with the same file-group split so a fix found in one engine is easy to
-  locate and port to the others: `_native_utils.py` (native-conversion
-  helpers, `kernel_version`), `topology.py` (analytic surface/curve
-  descriptors — `GPlane`/`GCylinder`/`GCone`/`GSphere`/`GTorus`/`GLine`/
-  `GCircle`/`GEllipse`/`GBSpline` — plus the neutral topology classes
-  `GEdge`/`GWire`/`GFace`/`GShell`/`GSolid`, all mutually recursive so
-  kept in one file), `repair.py` (`Gdefeature`/`Gcollapse_split_rings`/
+- `geo/occ/`, `geo/ocp/` — one package per engine, each with the same
+  file-group split so a fix found in one engine is easy to locate and
+  port to the other: `_native_utils.py` (native-conversion helpers,
+  `kernel_version`), `topology.py` (analytic surface/curve descriptors —
+  `GPlane`/`GCylinder`/`GCone`/`GSphere`/`GTorus`/`GLine`/`GCircle`/
+  `GEllipse`/`GBSpline` — plus the neutral topology classes `GEdge`/
+  `GWire`/`GFace`/`GShell`/`GSolid`, all mutually recursive so kept in
+  one file), `repair.py` (`Gdefeature`/`Gcollapse_split_rings`/
   `Gsliver_heal`/`Gcheck_and_repair`/`Gspline_surface`/`Gheal_topology`
   — the load-time and post-split CAD-defect detection/repair cascade),
   `split.py` (`Gsplit`), `boolean.py` (`Gcut`/`Gcommon`/`Gfuse`),
-  `primitives.py` (`Gmake_*` constructors), `io.py` (`Gload_step`/
-  `Gload_step_labels`/`Gexport_step`/`Gload_and_process_step`), `queries.py`
-  (`Gface_valid`, tolerance/manifold diagnostics). `occ`/`ocp` additionally
-  split `split_repair.py` (non-manifold / phantom-cut repair of a raw
-  BOPAlgo_Splitter result) and `split_coaxial_cone.py` (the coaxial-cone/
-  cylinder degeneracy fallback) out of `split.py`'s own larger cascade —
-  `freecad`'s `Gsplit` has no equivalent complexity.
+  `primitives.py` (`Gmake_*` constructors), `sewn_composite.py`
+  (`Gmake_sewn_plane_pair`/`Gmake_sewn_multiplane_chain`/
+  `Gmake_sewn_round_corner_cylinder`/`Gmake_sewn_tcone`/`Gmake_sewn_can`
+  — building a composite meta-surface's own cutting-tool shell by
+  sewing its real, analytically-trimmed component faces together,
+  in place of `build_complex_shape`'s own recursive `BuildDepth`/
+  `Gfuse_solids` boolean cascade; see "Known open items" ->
+  Shared/cross-cutting -> "sewing composite surface" for the whole
+  initiative), `io.py` (`Gload_step`/`Gload_step_labels`/`Gexport_step`/
+  `Gload_and_process_step`), `queries.py` (`Gface_valid`, tolerance/
+  manifold diagnostics), plus `split_repair.py` (non-manifold/
+  phantom-cut repair of a raw `BOPAlgo_Splitter` result) and
+  `split_coaxial_cone.py` (the coaxial-cone/cylinder degeneracy
+  fallback) split out of `split.py`'s own larger cascade.
 - `geo/vector_geometry.py` — pure math, zero native dependency:
   `GVector`, `GMatrix`, `GBoundBox` and their `to_g*` converters, and,
   since 2026-09-17, `myBox` (the `Forward`/`Reversed` box-arithmetic
@@ -305,6 +327,893 @@ instruction).
 
 ### GEOUNED (`CadToCsg`, the forward STEP -> CSG pipeline)
 
+- **`Mixed/ConeSphere.stp`'s own `ShapeUpgrade_UnifySameDomain`
+  access-violation crash -- RESOLVED AT THE ROOT, 2026-11-07, branch
+  `unified_healing`, superseding every earlier "accepted permanent
+  limitation" reference to this file in this document (including the
+  "Status as of 2026-09-18" line just above, and "Current status"'s own
+  2026-09-14 snapshot further up -- both describe a crash that is now
+  fixed, not merely avoided).** Per direct user instruction, after a
+  proposal to wire `Gcheck_and_repair`'s own healing cascade into
+  `cell_definition.py`'s entry point was challenged on principle --
+  "no podemos asumir solidos con 'validez distinta' segun la parte
+  donde se usa... tenemos que ir sobre una base que siempre tratar con
+  el mismo solido 'valido' en todos los casos" -- re-investigated this
+  long-standing crash from scratch instead of continuing to design
+  around it, per the user's own suggestion that a different tool or
+  angle might resolve it.
+  **Root cause, found by direct bisection (not guessed)**: isolated the
+  crash to exactly `UnifyFaces=True` among `ShapeUpgrade_
+  UnifySameDomain`'s 3 boolean flags (confirmed on BOTH occ/ocp, OCCT
+  7.9.3 -- `UnifyEdges`/`ConcatBSplines` alone or together never crash,
+  matching the ALREADY-documented `envelope_structure.stp`/
+  `find_degenerate_plane_faces` signature, not the older, now-confirmed-
+  stale "isolated to UnifyEdges" note this same investigation had
+  carried since 2026-08-23, likely from an earlier OCCT build). A
+  minimal reproducer needs no solid at all -- `ShapeUpgrade_
+  UnifySameDomain` works on any `TopoDS_Shape` -- so bisecting a
+  2-face COMPOUND of just the suspect faces (built directly from the
+  raw STEP-read shape, no `GSolid` involved) narrowed the real fixture
+  (a cored spherical shell, 2 concentric spheres R=17.53/21.08, exactly
+  tangent to a coaxial R=17.53 cylinder -- this project's own founding
+  motivating tangency bug, on a sphere/cylinder pair) down to exactly 2
+  faces: the outer sphere's own largest wedge (no native OCCT
+  *degenerate* edge -- a pole placeholder, see `find_degenerate_plane_
+  faces`'s own docstring) merging into either of 2 smaller wedges of the
+  SAME physical sphere that EACH carry one. A pair where BOTH or
+  NEITHER face has a degenerate edge merges safely (confirmed: the
+  inner sphere's own 2-wedge pair, both degenerate; another outer-
+  sphere 2-wedge pair, also both degenerate) -- so the crash is
+  specifically "one degenerate-pole face merging into one non-
+  degenerate same-surface neighbor", not "any sphere-fragment merge".
+  **The fix, not a workaround**: `ShapeUpgrade_UnifySameDomain` has a
+  `KeepShape(edge)` method -- "Sets the shape for avoid merging of the
+  faces/edges... If the shape is an edge it forbids merging of
+  connected faces" (its own header's exact words) -- that an earlier
+  investigation's own exhaustive knob list (`SetSafeInputMode`,
+  `AllowInternalEdges`, `SetAngularTolerance`, `SetLinearTolerance`, a
+  fresh `BRepBuilderAPI_Copy`, `ConcatBSplines=False`, `UnifyEdges=
+  False` alone -- all tried, all still crashed, see `GSolid.refine()`'s
+  own docstring for the full list) never actually tried. Passing it the
+  TWO crashing faces' own shared edge lets `Build()` complete safely
+  while still merging everything else that IS safe to merge (verified
+  on the real fixture: 6 faces -> 4, exact volume match, `BRepCheck`
+  valid) -- confirmed on both engines via a minimal compound first,
+  then end to end through the real `Gload_and_process_step` ->
+  `_native_fix` -> `GSolid.refine()` path.
+  **New shared primitive, `geo/{occ,ocp}/_native_utils.py::
+  _degenerate_pole_keep_edges(shape)`** (pure native OCCT/OCP code --
+  `BRepAdaptor_Surface`/`gp_Sphere`/`gp_Cone`/`gp_Torus`/`BRep_Tool.
+  Degenerated` -- no `GSolid`/`GFace` dependency, since this must run
+  on a bare shape before any `GSolid` wrapper can exist, e.g.
+  `_native_fix`'s own call from `Gload_and_process_step`): finds every
+  adjacent same-surface (sphere/cone/torus -- the 3 types that can
+  carry a degenerate pole/apex edge, a plane never can) face pair where
+  exactly one has a degenerate edge, generically, not hardcoded to this
+  one fixture's own geometry. `_unify_same_domain_safe(shape,
+  unify_edges, unify_faces, concat_bsplines, linear_tolerance=None)`
+  wraps the `KeepShape` wiring once, used by ALL 3 real call sites in
+  each engine (`_native_fix`, `GSolid.refine()`, `repair.py::
+  Gsliver_heal`'s own re-sew-and-unify step) -- a "valid, healed solid"
+  now means the same thing regardless of which call site produced it,
+  rather than each one separately risking (or separately working around)
+  the same crash.
+  **A second, historically-reported "Standard_Failure: Courbes non
+  jointives" crash on `Complex_cell/SCDR_90.stp`, re-investigated the
+  same session per the same instruction, found to be ALREADY resolved
+  by an unrelated, earlier fix -- not a remaining gap.** That crash was
+  originally reported (2026-09-29, the `GCompound` entry further down)
+  as a side effect of a since-fully-replaced mechanism -- wrapping
+  touching decomposed pieces into a real native `TopoDS_Compound` and
+  re-extracting them, which the `GCompound` redesign eliminated
+  entirely (plain Python container, no native wrap/re-extract at all).
+  Verified directly: decomposing `SCDR_90.stp` today and then forcibly
+  calling `.fix()` unconditionally on every piece at EVERY level of the
+  recursion (reproducing the exact removed "unconditional `.fix()` at
+  every recursive leaf" pattern via a monkeypatch of `generic_split`
+  itself, matching `decom_one_generators.py`'s own comment describing
+  what that removed code did) raises/crashes NOTHING, identically with
+  or without this session's own `ConeSphere.stp` fix applied (a direct
+  `git stash` A/B check) -- confirming this second crash's real root
+  cause was always the `GCompound` one, already closed out, and has no
+  remaining connection to the degenerate-pole-pair mechanism above.
+  **Verified**: full `tests/geo` + `test_cadtocsg.py` green on both
+  engines after the fix (ocp 260 passed/7 skipped, occ 260 passed/6
+  skipped, zero regressions). `ConeSphere.stp` now converts end to end
+  through the real production path (`Gload_and_process_step` ->
+  `decompose_solids()`), previously a hard, uncatchable process crash.
+  A full `Solidos/test_models` corpus differential (181 unique files,
+  excluding `Big_*`, load + `decompose_solids()`, per-solid piece count
+  and volume compared via a `git stash` before/after on the exact same
+  file set) found **exactly 1 real difference across the whole
+  corpus**: `Mixed/ConeSphere.stp` itself, `status: crash -> ok` --
+  every other file's own piece counts and volumes are bit-for-bit
+  unchanged, confirming the fix is precisely scoped to the signature it
+  targets and introduces no side effect anywhere else. A real,
+  end-to-end d1suned MCNP stochastic-volume check on the newly-
+  converting cell (`verify_one_solid.py`, the project's own canonical
+  single-file recipe): `SD4` (the written reference volume) matches
+  the true CAD volume exactly (11697.0980 vs 11697.0981 mm^3), tally
+  `0.99493 +/-0.28%` (1.8 sigma from 1.0, ordinary MC noise), 0 lost
+  particles -- the fix produces a genuinely correct cell, not just a
+  non-crashing one.
+
+- **`geo.ensure_healed` -- one shared entry point for "is this `GSolid`
+  safe to process", wired into `build_definition`'s own per-piece loop,
+  2026-11-07, branch `unified_healing` -- CLOSES a long-standing,
+  previously-unexplained bug (`Mixed/base_all8_to_cylinder.stp`'s own
+  ~15.7% missing-volume gap, see that file's own entry further down
+  and the `project_next_session_rrc21_2026_10_30` memory) as a direct,
+  understood side effect, not a lucky coincidence.**
+  Per direct user design, after the `ConeSphere.stp` crash fix above
+  made native healing genuinely safe everywhere it's already used:
+  `geo/solid_ops.py::ensure_healed(solid, tolerances) ->
+  (result, ok, changed)` is a thin, engine-agnostic dispatch to
+  `Gcheck_and_repair` (already engine-dispatched by `geo/__init__.py`)
+  -- not a reimplementation, just a shared, documented name and a
+  `changed` convenience (`result is not solid`) so a caller knows
+  whether it must stop trusting any face-index bookkeeping computed
+  against the original object. Deliberately only the "full" tier for
+  now -- the cheap `is_valid()` pre-check `docs/planning/
+  solid_healing_compilation.md` §6b's own two-tier design describes for
+  use inside `generic_split`'s own hot recursive loop is NOT wired in:
+  per direct user decision, that loop's own existing, heavily-tuned ad
+  hoc mechanism (tolerance reset + `.fix()` before every candidate)
+  stays untouched, absent a demonstrated bug -- see §6d/§8 of that same
+  doc for the full reasoning.
+  **Wired into exactly one real call site, per direct user scope
+  decision**: `cell_definition.py::build_definition`'s own per-solid
+  loop, right before `simple_solid_definition` reads a piece's faces to
+  reproduce its own boolean expression. Void generation was
+  deliberately NOT given its own separate call site (per direct user
+  choice, after reviewing the alternative): void generation's own
+  real work (`VoidBox`/`get_void_complementary`) reads each solid's
+  already-built `.Definition`, never its raw topology directly, so it
+  benefits automatically, for free, from healing done once here --
+  the one place void DOES touch raw `CADSolid` geometry directly
+  (`check_intersection`/`piece_enclosure_split`, enclosure-containment
+  only) was explicitly left out of scope this session, a narrower,
+  separate decision to revisit if a real enclosure-specific bug ever
+  points at it. Heals LOCALLY, for this one read -- `meta_obj.Solids`
+  itself and the exported `CADSolid`/STEP output are NOT re-pointed at
+  the healed result, by design (a caller that also needs that stays
+  responsible for it, not an oversight).
+  **The `base_all8_to_cylinder.stp` fix, found while verifying this
+  wiring against the whole corpus (not sought out deliberately)**: a
+  181-file `Solidos/test_models` differential (decompose +
+  `build_solid_definition`, comparing each solid's own written
+  `Definition` text, `git stash`-isolated to JUST this wiring, the
+  already-landed `ConeSphere.stp` fix kept in both runs) found
+  **exactly 1 real difference across the whole corpus** -- this file,
+  and only this file. Traced directly: piece#20 of its own
+  decomposition (14 faces) carries a genuine "sliver face" (the
+  `find_sliver_faces` check `check_solid_defects` gained earlier the
+  same session) that `Gcheck_and_repair`'s cascade resolves via
+  `Gsliver_heal` (14 -> 10 faces, volume conserved to ~4e-6 relative,
+  120682 -> 120678 mm^3) -- a defect that existed at this stage on
+  every prior session's own attempt at this file (the `tangent_cut_
+  plane`/`spline_2D` work from 2026-10-30 fixed a real, different bug
+  on this same fixture, but never this one, since neither of those
+  fixes had anything to do with sliver-face detection). A real,
+  same-NPS d1suned before/after comparison (`verify_one_solid.py`,
+  `git stash`-isolated the same way) confirms this is the actual root
+  cause, not a coincidental correlation: tally `0.84856 +/-0.16%`
+  (94.7 sigma, 1 lost particle) WITHOUT this wiring -> `0.99925
+  +/-0.15%` (0.5 sigma, 0 lost particles) WITH it -- matching the
+  already-documented `0.84323`/116.20-sigma figure closely enough
+  (same bug, ordinary run-to-run MC variation) to confirm this closes
+  that exact, previously-unexplained, multi-session-old open item.
+  **Verified**: full `tests/geo` + `test_cadtocsg.py` green on both
+  engines (ocp 260 passed/7 skipped, occ 260 passed/6 skipped) after
+  adding `ensure_healed` itself and after wiring it into
+  `build_definition`; the 181-file corpus differential above found
+  zero OTHER differences anywhere (every other file's own written
+  `Definition` text is identical before/after, confirming the wiring
+  is inert everywhere this exact defect doesn't occur).
+  **No single integrated healing function exists yet, confirmed
+  directly when asked** ("¿es en `_raw_bop_split` que se hace el
+  saneamiento?... ¿es por los test que ahora hace dentro de
+  `_raw_bop_split` que antes no hacias?"): `geo/{occ,ocp}/split.py`
+  (`_raw_bop_split`'s own, separate, independently-tuned cascade --
+  phantom-cut separation -> non-manifold repair -> `Gsliver_heal` ->
+  `Gheal_topology`, running DURING decomposition) was NOT touched this
+  session at all (`git log` on that file stops at the pre-session
+  commit `4d25795`) -- `base_all8_to_cylinder.stp`'s piece#20 passes
+  through it completely unaffected, same as every prior session. The
+  real fix is the NEW post-decomposition pass this entry describes:
+  `find_sliver_faces` only exists inside `check_solid_defects` (and
+  therefore inside `Gcheck_and_repair`/`ensure_healed`) since this same
+  session (§6e.3 of the planning doc) -- `_raw_bop_split` already had
+  its own, older, independent `find_sliver_faces` check at a different
+  line, untouched. So `Gsliver_heal` is a genuinely shared kernel
+  primitive called from TWO separate orchestrating cascades that never
+  call each other -- confirmed left as-is, explicit scope decision, see
+  `docs/planning/solid_healing_compilation.md` §6g for the full
+  exchange and reasoning.
+  **Cost of extending this to `_raw_bop_split` is one of 6 documented
+  reasons it wasn't done, not the dominant one -- confirmed when asked
+  directly** ("¿por qué check_solid_defects no se hace dentro de
+  `_raw_bop_split`? ¿es porque consume mucho tiempo?"): a real, measured
+  precedent exists (`BC.stp`'s own decomposition time, 69.7s -> 23.6s,
+  from avoiding exactly this kind of per-candidate expensive check), but
+  native-crash risk, unmeasured volume gates, and face-index invalidation
+  on repair are equally real blockers -- see `docs/planning/
+  solid_healing_compilation.md` §6d for the full 6-reason analysis and
+  §6h for this exact exchange. A two-tier cheap/full design already
+  exists on paper (§6b) for the cost problem specifically but was never
+  implemented or wired into `generic_split`. **User's decision: leave
+  as-is for now** -- "por ahora funciona y lo dejamos así. A lo mejor en
+  el futuro habrá que retomar estos puntos de saneamiento."
+  **Full `Solidos/test_models` corpus, both engines, real d1suned run
+  (not just the cheap decompose+build_solid_definition differential
+  above), 2026-11-07, requested directly** ("¿has pasado el corpus
+  completo geouned + d1suned para todos los solidos que solemos
+  chequear?") -- warranted because the `ConeSphere.stp` fix changes
+  `_native_fix`, which runs unconditionally on EVERY solid at load time
+  on both engines, not just the one fixture. Full pipeline
+  (`run_all_conversions_{ocp,occ}_parallel.py` -> `run_test_models_
+  {ocp,occ}_d1suned.sh` -> `analyze_test_models_{ocp,occ}.py`), 175
+  files (excluding `Big_*`). Conversion: 163/175 on BOTH engines (the
+  same 9 `base_identified_faces` non-solid fixtures + 3 pre-existing
+  failures -- `SCDR_90_piece2`, `modelcell_cut1_v2_piece66`, `SCDR_90_
+  hollow` -- `ConeSphere.stp` now converts on both, up from the prior
+  162/175 baseline with 4 known failures). d1suned: **identical buckets
+  on both engines** -- 226 solid-cell tallies, 213 (94.2%) within 2
+  sigma, 11 marginal (same already-documented files: `fwd_pipe`,
+  `rc24`/`rrc1`/`rrc4`/`rrc12`/`rrc5`, 4 `Torus/*`, `SCDR_solid19_
+  solid26`), exactly 2 beyond 3 sigma (`RoundCorners/shed_solid.stp`,
+  3.04 sigma, the already-documented MC-noise-on-a-small-cell case;
+  `Complex_cell/modelcell_cut1_1.stp`, 3.30 sigma -- previously recorded
+  as marginal/2-3-sigma in earlier corpus runs elsewhere in this file,
+  so this is the same file sitting right at the historical marginal/
+  fail boundary across independent MC runs, not a new defect), **0 lost
+  particles anywhere (175/175 on both engines)**. Neither `ConeSphere.
+  stp` nor `base_all8_to_cylinder.stp` appears in either bucket -- both
+  land cleanly within 2 sigma, on both engines, confirming the two
+  fixes hold at the real, full-corpus d1suned level, not just the
+  structural differential.
+
+- **`makeMultiRoundCorner` (`build_shape_functions.py`) rewritten to sew
+  a 3+-corner MultiRoundCorner's own cutting-tool shell directly (same
+  "sewing composite surface" family as `makeRoundCorner`/`makeCan`/
+  `makeTCone`, see "Known open items" -> Shared/cross-cutting), fixing
+  the `rrc21.stp`/`rrc22.stp` regression this entry starts from --
+  AND, while verifying the fix against the full corpus, a second,
+  unrelated, far more consequential bug was found and fixed: a tangent-
+  reprojection "fix" applied earlier the same session to both
+  `gen_plane_cylinder` and `get_additional_corner_plane`
+  (`meta_surfaces_utils.py`) was geometrically wrong and caused a
+  severe, corpus-wide d1suned regression, now fully reverted,
+  2026-11-06.
+  **The regression this investigation started from**: `RoundCorners/
+  rrc21.stp`/`rrc22.stp` (previously documented as correctly fixed at
+  1.2 sigma via the `convex_from_points` rewrite, see the entries
+  above) had regressed to ~33.8/31-ish sigma. Root-caused to
+  `makeMultiRoundCorner` falling back to `build_complex_shape` for any
+  MultiRoundCorner candidate containing a degenerate corner (one whose
+  own 2 bounding planes coincide -- `is_same_oriented_plane_surface`),
+  which for `rrc21.stp`'s own real 3-corner group silently dropped the
+  3rd, larger (R=6) cylinder's own face from the built tool shape
+  entirely -- confirmed via direct tracing (`which_tool_path.py`
+  monkeypatch) and by the user's own visual inspection of the exported
+  tool shell.
+  **Fix, built interactively with direct user guidance on each
+  iteration, per the user's own precise criterion for what belongs in
+  a composite's cutting-tool shell** ("el shell representa la
+  superficie donde si se atraviesa cualquier de sus caras el ecuacion
+  booleana de su definicion pasa de True a False (o al reves).
+  Cualquier cara que no cumple esta propiedad no puede ser una cara de
+  la shell"): `makeMultiRoundCorner` now collects every corner's own 2
+  real tangent edges (`RoundCornerParams.Edge1`/`.Edge2`) as
+  `(plane, edge, corner_index)` touches, groups them by PHYSICAL PLANE
+  IDENTITY (`is_same_oriented_plane_surface` -- never by
+  `MultiRoundCornerParams.Corners`' own list order, which is not
+  guaranteed to be walk-ordered, see `get_roundcorner_surfaces`'s own
+  docstring), and for a plane touched by more than 2 real edges (a real,
+  expected topology here -- not just one degenerate corner's own 2
+  coinciding planes, but ALSO 2 different corners independently
+  touching the SAME wall, confirmed live on `rrc21.stp`'s own 3-corner
+  group) orders the touches along the plane's own in-plane direction
+  and resolves each ADJACENT pair via a new
+  `_plane_crossing_flips(rc_obj, point, normal, eps)` helper -- sampling
+  `point +- eps*normal` against the composite's own already-registered
+  `CellObj.surfaces`/`.definition` (`get_cell_object`,
+  `evaluate_three_valued`) and checking whether the boolean truth value
+  actually flips. Per the user's own explicit, final correction after
+  seeing the 1st (self-pair faces: made things WORSE, 78.1 sigma) and
+  2nd (neighbor-paired but still with "open-end" faces extending to the
+  bounding box for every unresolved touch: `n_pieces=4`, 33.8 sigma)
+  iterations exported and visually inspected -- "este MRC sigue
+  teniendo cara que no tiene que estar. La cuarto cara planas cuyos
+  edge tocan la bound box no deben ser cara de la shell" -- an
+  unpaired touch within this N>2 group now gets NO face at all (an
+  open end still only exists for the `len(group) == 1` case: a plane
+  touched by exactly one edge anywhere, with nothing else on that same
+  physical plane -- the genuine open end of an open-chain
+  MultiRoundCorner, left unchanged). This drops the tool down to
+  exactly the 3 real cylinders + 2 real cross-corner junction planes
+  (5 faces total, 0 self-pair, 0 open-end) -- `Gsplit` against this
+  tool now correctly leaves the whole solid as 1 irreducible piece,
+  matching the user's own independently-stated ground truth for this
+  exact fixture ("Este solido rrc21 es un solido irreductible...").
+  **A second, deeper bug found only once decomposition itself was
+  correct**: even with `n_pieces=1` restored, `rrc21.stp`'s own
+  d1suned result was STILL wrong (33.8 sigma) -- proving the remaining
+  defect was entirely in the WRITTEN cell definition
+  (`multi_round_corner_region`/`round_corner_region`,
+  `basic_functions_part1.py`), independent of decomposition/`Gsplit`
+  behavior, per the user's own diagnostic instruction to compare
+  against the earlier, ALSO-1-piece-but-correct state and find what
+  differs between the two (since the same solid enters the
+  `conversion` module either way). A `git stash`-based A/B test
+  isolated it to `get_additional_corner_plane`'s own tangent-
+  reprojection code (added earlier the same session, alongside an
+  identical one in `gen_plane_cylinder`, both meant to fix a sliver bug
+  in `Mixed/base_all8_to_cylinder.stp`): reverting ONLY that one
+  function's reprojection (keeping `gen_plane_cylinder`'s) restored the
+  exact 1.2 sigma baseline for both `rrc21.stp`/`rrc22.stp`.
+  **The real, geometric reason both reprojections were wrong, found
+  2026-11-06 while verifying this fix against the FULL `test_models`
+  corpus (175 files, both GEOUNED decomposition and a real d1suned
+  stochastic-volume check -- not just the narrower
+  n_pieces/volume/composite_counts differential used earlier in this
+  same investigation, which had ALREADY missed `rrc21.stp`'s own wrong
+  algebra once, despite its correct piece count, and turned out to
+  miss this second bug too)**: a written-MCNP-TEXT diff (not just a
+  structural one) against the pre-session baseline found 30 files with
+  a genuinely different written definition, and a direct d1suned A/B
+  comparison on each found a severe regression on ~18 of them, many
+  completely unrelated to MultiRoundCorner at all (e.g. `RevCC_
+  regression/modelcell_cut1_piece51_lost_particles.stp` 0.3 sigma ->
+  44.8 sigma, several `Hollow_plates/placa3_*`/`ITER-TOKAMAK_comp_
+  double_RC*`/`Reversed_Cyl_Cones/*` fixtures similarly broken). A
+  `git stash` isolation (reverting `makeMultiRoundCorner` back to
+  `build_complex_shape`-always, keeping only `gen_plane_cylinder`'s
+  reprojection) reproduced the exact same broken tally on the worst
+  offender, proving `gen_plane_cylinder`'s own reprojection -- not
+  `makeMultiRoundCorner` -- was the real cause. Root cause: both
+  functions build a closing plane from 2 real points (V1/V2, or
+  pos1/pos2) known to lie ON a cylinder, through their straight-line
+  CHORD midpoint, with a normal perpendicular to that chord. The
+  "fix" re-projected the chord midpoint outward onto the true circle
+  along the chord's own perpendicular bisector (the sagitta direction)
+  -- but that direction is exactly PARALLEL to the plane's own normal
+  (both lie along the same bisector, by the isoceles triangle
+  center-V1-V2), not perpendicular to it. Moving a plane's defining
+  point along a direction PARALLEL to its own normal produces a
+  different, PARALLEL plane that no longer passes through the real
+  boundary points V1/V2 at all -- only a move ALONG the chord line
+  itself (perpendicular to the normal) stays on the identical plane,
+  which the original, unmodified chord-midpoint construction already
+  does trivially. **Both reprojections were reverted entirely** (not
+  just `get_additional_corner_plane`'s) -- confirmed, with neither
+  function reprojecting anything, `Mixed/base_all8_to_cylinder.stp`
+  (the original motivating fixture) still decomposes with 0 slivers,
+  proving this reprojection was never actually necessary there either
+  (the sliver symptom it was built against had already been resolved
+  by something else in this session's broader, independent work, or
+  never genuinely existed at these 2 call sites).
+  **Verified end to end**: `rrc21.stp`/`rrc22.stp` both 1.2 sigma, 0
+  lost particles, SD4 exact (unchanged from the already-documented
+  baseline). Full `tests/geo` + `test_cadtocsg.py` green on ocp (260
+  passed, 7 skipped). A full, real `test_models` corpus run (175
+  files, both GEOUNED conversion AND a real d1suned check, not a
+  structural proxy) against the pre-session baseline: a written-MCNP-
+  text diff now shows exactly 1 file differing
+  (`Mixed/base_all8_to_cylinder.stp` itself, whose own already-
+  documented, already-pre-existing wrong tally -- see
+  `project_next_session_rrc21_2026_10_30` -- is bit-identical before
+  and after, 0.843226, confirming the text change there is behavior-
+  neutral); the full corpus d1suned bucket is back to the project's
+  own established baseline: 93.8% of 225 solid-cell tallies within 2
+  sigma, 12 marginal (ordinary MC noise, same files as previously
+  documented), exactly 2 beyond 3 sigma -- `Mixed/
+  base_all8_to_cylinder.stp` (116.20 sigma, the known, already-flagged
+  pre-existing bug, untouched by this session) and `RoundCorners/
+  shed_solid.stp` (3.04 sigma, the already-documented MC-noise-on-a-
+  small-cell case) -- 0 lost particles anywhere.
+
+- **`get_roundcorner_surfaces`'s own `dir1`/`dir2` sign bug fixed (a
+  non-convex plane face could send the "farthest boundary point from
+  this tangent edge" search in the wrong direction), and
+  `convex_from_points`'s own chain-building walk hardened against the
+  resulting hang, 2026-11-02/03 -- the real combination that finally
+  resolves the `inout_RC.stp` hang flagged in the two entries just
+  below (the earlier `degree > 2` guard addressed a different failure
+  mode of the PRIOR union-find-based implementation; this entry's own
+  2 fixes land on a rewritten, simpler implementation).**
+  `get_roundcorner_surfaces` (`meta_surfaces.py`) used
+  `plane_face.CenterOfMass` as the reference point to decide which of
+  the 2 candidate perpendicular directions ("toward the farthest
+  vertex") actually points into `plane_face`'s own material, next to
+  its tangent edge with the round-corner cylinder. Per direct user
+  diagnosis: this is only safe when the face is "conexa" (simply
+  connected/convex) -- for a non-convex face, the centroid can sit on
+  the OPPOSITE side of a given edge from where the face genuinely
+  extends locally next to that edge, confirmed concretely on
+  `ITER-TOKAMAK_comp/inout_RC.stp`'s own `plane33` (a real, non-convex
+  10-vertex "staircase" polygon any one of several round-corner
+  cylinders is tangent to along a different one of its sides).
+  **Fix, per the user's own suggested construction**: new
+  `_edge_plane_perpendicular(edge, edge_point, plane_face)` computes
+  N x T instead -- `plane_face`'s own outward normal (`normal_at`,
+  already orientation-corrected) crossed with the edge's own oriented
+  tangent, reusing `meta_surfaces_utils.material_direction` (the same
+  construction `region_sign` already uses for this exact purpose
+  elsewhere in the file) -- then negates the result, since `edge` here
+  is always the CYLINDER's own copy of the shared edge (see
+  `get_adjacent_cylplane`'s own docstring), not `plane_face`'s, and a
+  shared edge carries the opposite `Orientation` convention on each of
+  its 2 adjacent faces (the same reasoning/fix `region_sign` itself
+  already documents inline: "oposite of vect2 because evaluated with
+  e1 and not the edge corresponding to surface2"). **Verified against
+  real ground truth, not just self-consistency**: for the exact
+  `inout_RC.stp` pair this was built against (2 round-corner cylinders,
+  190.79cm^2 and 62.83cm^2, both tangent to `plane33` along different
+  edges), stepping a small real epsilon from each edge's own midpoint
+  along the newly-computed direction and checking
+  `plane_face.is_part_of_domain(u, v)` confirms the direction lands
+  INSIDE the real trimmed face for both cylinders (and the OPPOSITE
+  direction lands outside, for both) -- both now independently resolve
+  to the identical real vertex of `plane33`, which is what the group's
+  own 4-point convexity test needs.
+  **Second, independent fix, the user's own edit (`surface_geometry.py`,
+  a from-scratch rewrite of `convex_round_corner_points`'s own chain-
+  building)**: the prior union-find/degree-walk implementation (see the
+  `degree > 2` entry just below) was itself replaced by a simpler,
+  direct pairwise-matching walk, `convex_from_points` -- builds
+  `boundary_pairs` (each corner's own 2 segments, `(p1,e1)`/`(e2,p2)`)
+  and grows one ordered `pairs_chain` by repeatedly finding the next
+  unconsumed pair that shares a coincident point (`same_segment`,
+  loosened to match on ANY one of the 2 points, not both -- a corner's
+  own far point can coincide with a neighbor's tangent point rather
+  than its own far point, the same real pattern the `degree > 2` fix
+  below was built around) with the chain's own current tail. The
+  `while` loop's own inner `for ... else: return False` (reached only
+  when NO remaining pair matches the current tail at all) is what
+  actually prevents the infinite loop this whole investigation started
+  from -- without a correctly-signed `dir1`/`dir2`, a corner's own
+  `point_p1`/`point_p2` can fail to coincide with its true neighbor at
+  all, which this new implementation now correctly reports as `False`
+  (not a valid single chain/ring) instead of spinning forever with no
+  progress.
+  **Verified end to end**: `tests/geo` + `test_cadtocsg.py` green on
+  ocp (260 passed, 7 skipped). A dedicated re-run of
+  `Solidos/test_models/RoundCorners` (47 files, GEOUNED conversion +
+  d1suned stochastic-volume check, both run 8/16-way parallel) gives
+  the exact same bucket as the project's own established baseline for
+  this folder: 89.3% of 56 solid-cell tallies within 2 sigma, 5
+  marginal (rc24/rrc1/rrc4/rrc12/rrc5, all ordinary MC noise), 1 beyond
+  3 sigma (`shed_solid.stp`, 3.04 sigma, the same already-documented
+  MC-noise-on-a-small-cell case), 0 lost particles. A full
+  `Solidos/test_models` corpus re-run (175 files excluding `Big_*`):
+  conversion 162/175, matching the project's own long-standing baseline
+  exactly (9 `Mixed/base_identified_faces/*` non-solid fixtures + 4
+  pre-existing timeout/crash files) -- **all 8 files that had started
+  timing out earlier in this same session** (`Hollow_plates/placa.stp`,
+  `Hollow_plates/placathin.stp`, `ITER-TOKAMAK_comp/{TCP,divertor_rc,
+  double_RC2,inout_RC,inout_RC2}.stp`, `Mixed/base_all8_to_cylinder.stp`)
+  **now convert again**. d1suned on the 162 converting files: 93.8% of
+  225 solid-cell tallies within 2 sigma, 12 marginal (ordinary MC
+  noise -- same RoundCorners files as above plus `Mixed/fwd_pipe.stp`,
+  `Complex_cell/modelcell_cut1_1.stp`, 4 `Torus/*` files,
+  `Decomposed/SCDR_solid19_solid26.stp`), 0 lost particles anywhere.
+  **`RoundCorners/rrc21.stp`, previously flagged as one of "2 SEVERE,
+  confirmed PRE-EXISTING failures" (43.9 sigma, see the
+  `merge_same_surface_faces`/`placa2.stp` entry below) is now within 2
+  sigma (1.20) -- CLOSED, per direct user explanation**: `rrc21.stp` is
+  a MultiRoundCorner, and `convex_round_corner_points`/
+  `convex_from_points` (the function this whole entry's second fix
+  rewrote) is exactly what decides whether a group of RoundCorner
+  candidates is convex enough to merge into one MultiRoundCorner in the
+  first place -- before today, that detection was failing for this
+  file's own real geometry, so it never got built as a MultiRoundCorner
+  at all, which is why its written cell was wrong. This is therefore a
+  direct, understood consequence of the `convex_from_points` rewrite,
+  not an unexplained side effect -- no further re-check needed.
+  **`Mixed/base_all8_to_cylinder.stp`'s own d1suned failure persists,
+  with a DIFFERENT signature than previously recorded**: no longer
+  hangs/times out, and no longer loses particles (0 lost, was "98
+  sigma/1 lost particle" per the entry below) -- now converts cleanly
+  but writes a confirmed-wrong cell definition, tally `0.84323`
+  (116.20 sigma, `rel_err` only 0.16% -- a real ~15.7% missing-volume
+  gap, not MC noise). Flagged, per direct user instruction, as the
+  priority item for a future session (see the same
+  `project_next_session_rrc21_2026_10_30` memory) -- not investigated
+  further this session. **CLOSED 2026-11-07 -- see the `ensure_healed`
+  entry at the top of this section: the real cause was a sliver face
+  on one decomposed piece (piece#20), never detected at this stage
+  before `check_solid_defects` gained a `find_sliver_faces` check the
+  same day. Tally 0.84856 -> 0.99925 (0.5 sigma), 1 -> 0 lost particles,
+  same NPS, direct before/after comparison -- not a coincidental side
+  effect of the tangency/BSpline mechanisms this entry's own
+  `tangent_cut_plane`/`spline_2D` hypotheses guessed at.**
+
+- **MultiRoundCorner convexity determined from real boundary points
+  instead of bounding planes, and a torus-tangent-cut infinite loop
+  fixed, 2026-10-30 (commit `d2ee89f`).** Two independent bugs, found
+  while investigating a user-reported closure problem in
+  `meta_surfaces.py`'s MultiRoundCorner construction.
+  **A) `Torus/example.stp` solid index 6 never terminated**: traced
+  live (a monkeypatched `generic_split`/`get_surfaces` trace, flushed to
+  disk every call so forward progress survived a possible native
+  crash) to `tangent_cut_plane` (see below) substituting a PLANE
+  cutting candidate for a torus near-tangent to an adjacent plane --
+  a plane only ever grazes a torus along one circle, never cleanly
+  separating material, so `generic_split`'s own recursive search kept
+  substituting an ever-thinner near-tangent plane at the next
+  recursion level (`nfaces`/candidate count growing every loop) instead
+  of converging, eventually overflowing the native call stack. Fixed
+  with a new, torus-specific `torus_tangent_cut_surface`
+  (`decom_utils_generator.py`, wired into `torus_generator` only): when
+  the near-tangent neighbor is a plane, substitutes a CYLINDER coaxial
+  with the torus's own axis instead, at the tangent edge's own circle
+  radius (falling back to the radial distance from the torus axis at
+  the tangent point when the edge isn't a circle, e.g. a BSpline
+  residue of an earlier cut). Any other near-tangent neighbor (e.g. a
+  cylinder, the original `Mixed/base_all8_to_cylinder.stp` fixture
+  `tangent_cut_plane` was built for) still defers entirely to
+  `tangent_cut_plane`'s own, unmodified plane-based logic.
+  **B) `RoundCorners/rc16.stp`'s MultiRoundCorner closed incorrectly**
+  (d1suned: 22.4 sigma from 1.0). The existing convexity/orientation
+  test (`build_roundC_params` -> `surface_geometry.convex_planes`,
+  using only the group's shared bounding planes' own Position/Axis) is
+  too coarse to always get this right. Per direct, step-by-step user
+  design: `get_roundcorner_surfaces` now also records, per corner, 4
+  real boundary points -- the two bounding planes' own points farthest
+  from their own tangent edge (`_farthest_plane_point_from_edge`, over
+  the plane's real `OuterWire` VERTICES, not its `ParameterRange`'s own
+  corners -- a non-rectangular trimmed face can have a `ParameterRange`
+  corner that falls entirely outside its real boundary, confirmed live
+  on `Misc/PiezaDavid.stp`), plus the two tangent-edge midpoints -- all
+  projected onto one common plane perpendicular to the shared cylinder
+  axis (`_project_onto_axis_plane`). New
+  `surface_geometry.convex_round_corner_points` determines the group's
+  convexity directly from these points: a union-find merges coincident
+  points **at any of the 4 positions**, not just extreme-to-extreme --
+  confirmed live (`rc16.stp`'s own 3-corner group) that a corner's own
+  far point can land exactly on a NEIGHBORING corner's own tangent
+  point, not that neighbor's far point, so an extremes-only matcher
+  (the first implementation, caught by direct user review of its
+  result) silently drops corners from the ring entirely. The merged
+  graph is then walked as a single cycle (closed) or path (open, 2
+  degree-1 endpoints) and checked for turning-sign consistency between
+  consecutive edges (including each corner's own tangent-to-tangent
+  chord). Orientation is explicitly UNAFFECTED by convexity and stays
+  entirely plane-based (the same centroid + reference-direction formula
+  `convex_planes` itself uses, reused inline in `build_roundC_params`,
+  including its own `< 3 planes and closed -> Reversed` special case) --
+  a direct user design decision, not derived.
+  **Verified**: `rc16.stp` d1suned 22.4 sigma -> 1.2 sigma (SD4 exact,
+  0 lost particles). Full `tests/geo` + `test_cadtocsg.py` +
+  `test_csgtocad.py` green on ocp (276 passed, 7 skipped) throughout.
+  A full `Solidos/test_models` corpus conversion (161/175, same
+  pre-existing failures as before) confirmed no new crash from either
+  fix.
+  **A real, still-OPEN regression found while verifying the corpus,
+  confirmed UNRELATED to both fixes above**: `ITER-TOKAMAK_comp/
+  inout_RC.stp` now fails to convert at all (`RuntimeError: Spline
+  surface detected`, `cutting_face_number`) -- it used to convert
+  (with its own already-documented, separate 10-lost-particle gap).
+  Bisected exhaustively: a clean checkout at the previous commit
+  (`be83362`, no uncommitted changes at all) converts it fine; reverting
+  ONLY the torus fix (A) still crashes; reverting ONLY the RoundCorner
+  points fix (B) -- even forcing the OLD `convex_planes`-based
+  determination, which gives the IDENTICAL `False` (not convex) on this
+  exact 6-corner group's own real data -- still crashes; reverting BOTH
+  (A) and (B) together, keeping every other already-uncommitted change
+  from earlier in this same session, STILL crashes. So this regression
+  predates both of today's fixes -- it comes from some other
+  already-uncommitted change from earlier in the session (candidates:
+  the `spline_2D` statistical rewrite or the `line_edge_tangent_plane`
+  guards, both below) -- not yet root-caused. Separately noted: this
+  same 6-corner group has 3 Reversed and 3 Forward corners mixed
+  together, and whether `convex_round_corner_points`'s turning-sign
+  test should treat a Reversed (concave fillet) corner's own
+  tangent-to-tangent chord differently from a Forward one has not been
+  checked -- flagged, not yet investigated, since both the old and new
+  convexity methods already agree on this exact group regardless.
+
+- **The `inout_RC.stp` regression above (the "not yet root-caused" one)
+  is now root-caused and fixed, 2026-10-30, commit `d29d253`: a genuine
+  infinite loop in `convex_round_corner_points`'s own walk, not a
+  convexity-formula problem at all.** `convex_round_corner_points`'s
+  `while True` walk (building one ordered polygon from the union-find
+  graph of a MultiRoundCorner candidate's own 4-points-per-corner data)
+  only ever checked `nxt != prev` (don't immediately backtrack) -- no
+  `visited` set. If any node in the graph has degree >= 3 (a real
+  physical point where 3 different corners' own points coincide, not a
+  hash/iteration-order artifact -- confirmed with real coordinate data
+  on `inout_RC.stp`'s own candidate groups), the walk can enter a
+  sub-cycle that never reaches `start` or a degree-1 dead end, repeating
+  the same nodes forever. Reproduced live via a bounded-walk diagnostic
+  patch run against the REAL, unpatched `myrun.py` script (not a
+  reimplementation -- an earlier attempt at reproducing this with a
+  hand-copied version of the function never hit the malformed-graph
+  case, apparently because object-`id()`-based hashing of some
+  upstream `set()` gives a different candidate-search order each
+  process run) plus a `faulthandler.dump_traceback_later` periodic
+  stack dump confirming the exact hang location.
+  **Fix**: `if degree and max(degree.values()) > 2: return False`,
+  checked right after building the `degree`/`adjacency` dicts, before
+  computing `endpoints`/`closed`/starting the walk at all -- by basic
+  graph theory, a connected graph where every vertex has degree <= 2 is
+  always a single path or cycle, so this check alone is both necessary
+  AND sufficient to guarantee the walk can never hang (every node is
+  visited exactly once before hitting a dead end or returning to
+  `start`). `False` (not a valid convex chain) is the semantically
+  correct answer here, not just a safe default: a group whose own real
+  boundary points don't even form one connected simple path/cycle
+  genuinely cannot be represented as a single MultiRoundCorner,
+  regardless of whether it would otherwise be convex. A second,
+  independent `visited`-set check was also added inside the walk loop
+  itself (mathematically unreachable given the degree guard above, kept
+  only as a zero-cost second safety net).
+  **Verified against the real, unpatched `myrun.py` script** (which
+  previously hung indefinitely): now completes end to end
+  (`decompose_solids` + `build_solid_definition` + `build_void` +
+  `export_csg`) in ~13-17s. A corpus-wide re-scan (all 175
+  `Solidos/test_models` files, excluding `Big_*`) with this fix applied
+  found 11 of 23 `convex_round_corner_points` calls on `inout_RC.stp`
+  alone hit the new malformed-graph branch (groups of 2 to 11 corners)
+  -- not a rare edge case for this file, routine. Full `tests/geo` +
+  `test_cadtocsg.py` + `test_csgtocad.py` green (218 passed/14 skipped,
+  1 pre-existing unrelated failure -- see the next entry). The same
+  commit also includes 3 small, real detection-widening changes made
+  earlier in the investigation (kept because they're part of what makes
+  `inout_RC.stp` reach this code path at all, not because they were
+  separately re-verified in isolation this session):
+  `curved_edge_plane` (`decom_utils_generator.py`) no longer special-
+  cases away a `GTorus` face's own circular edge when its axis is
+  parallel to the curve's own axis; `implicit_bound_planes`
+  (`generators.py`) now skips `Reversed`-orientation faces, matching
+  the real-plane-face search's own existing convention; and
+  `get_adjacent_cylplane` (`meta_surfaces_utils.py`) uses the general,
+  curvature-based `edge_1D` check instead of a strict `type(...) is
+  GLine` test, so a near-straight BSpline tangent edge also counts as a
+  corner-plane candidate.
+
+- **`merge_same_surface_faces`'s own opportunistic face-collapse step
+  removed, and the REAL root cause of `Hollow_plates/placa2.stp` losing
+  its ability to decompose found and fixed, 2026-10-30.** Surfaced while
+  investigating the `placa2.stp` regression flagged in the very first
+  full-corpus re-scan after the fix above (161/175 -- the same scan that
+  confirmed `inout_RC.stp` was now fixed also found this ONE new
+  failure, `arc_extent: pairs do not stitch into a single arc across
+  the 0/2*pi boundary`, traced to `ShellFaceGu.__init__` ->
+  `_U_parameter_faces` -> `arc_extent`, via `closed_cylinder_cone` ->
+  `merge_same_surface_faces`).
+  **Step 1, per direct user instruction ("vamos a quitar los
+  _collapse_connected_faces y guardar solamente el shellFaceGu")**:
+  `merge_same_surface_faces` (`meta_surfaces_utils.py`) no longer calls
+  `_collapse_connected_faces` (the opportunistic
+  `geo.ocp.repair.Gmerge_same_surface_faces`-based physical face merge
+  added by commit `3887463`, 2026-10-28, for a different, genuinely
+  unrelated bug -- a torus face pair whose shared boundary crosses the
+  periodic seam) -- it builds `ShellFaceGu(connected_faces)` directly
+  from the raw grouped faces again, matching the function's own
+  pre-`3887463` behavior. `_collapse_connected_faces` itself (and its
+  now-dead `CAD_ENGINE` import) was deleted outright. Confirmed, by
+  testing with ONLY this revert applied (no other change), that
+  `placa2.stp` still crashed identically -- proving `3887463`'s own
+  collapse step was never the regression's actual cause, just an
+  unrelated, independently-motivated feature that happened to land in
+  the same commit range. (`Gmerge_same_surface_faces` and its private
+  helpers in `geo/ocp/repair.py` are now fully unused -- left in place,
+  not deleted, since removing them wasn't part of this specific
+  instruction.)
+  **Step 2, a real, independent bug found and fixed in the same
+  investigation**: `_order_wire_edges` (`geo/ocp/repair.py`, used by
+  `_attach_pcurves_for_leftover_b` among other callers) only ever grew
+  its ordered chain from the CURRENT END (`remaining.pop(0)` as an
+  arbitrary start, then only matching new edges against `end_pt`) --
+  correct for a genuine closed loop (the starting edge's own identity
+  never matters there, since growing one direction alone eventually
+  reaches every vertex of a true cycle) but wrong for an OPEN path when
+  the arbitrary starting edge happens to be a MIDDLE edge of the real
+  path, not a true endpoint: the edge connecting to the chain's own
+  START point can then never be found (the algorithm never looks
+  backward), wrongly reporting "no single loop" for a genuinely
+  connectable 4-edge path. Confirmed by hand-tracing the exact 4 edges
+  of `placa2.stp`'s own face18/face19 merge attempt (traced via direct
+  instrumentation of `_shared_edge_chains`/`_order_wire_edges`/
+  `_pcurve_value_at_point`, not guessed). **Fix**: the function now
+  tracks both a `start_pt` and an `end_pt` and grows the chain from
+  EITHER end (prepending via `ordered.insert(0, e)` when a match is
+  found at `start_pt`, appending as before when found at `end_pt`) --
+  generalizes correctly to both open paths and closed loops, confirmed
+  via the existing closed-loop call site (`_trim_edge_for_boundary_
+  touching_pair`'s own outer-wire rebuild) remaining unaffected.
+  **Step 3, the actual regression root cause, found by git-bisecting
+  the 37 commits between the last confirmed-good commit
+  (`5ff1552`) and HEAD** (via `git worktree` + the project's own
+  `sys.path.insert`/`sys.modules`-clearing technique, each candidate
+  tested directly against `testing/inputSTEP/placa2.stp` -- same file
+  as `Solidos/test_models/Hollow_plates/placa2.stp`, confirmed by
+  hash): narrowed to exactly ONE commit, `ac8b6e3` ("Fix torus U/V
+  range merging for antiparallel native axes", 2026-10-28, right after
+  `3887463`). That commit's own change to `ShellFaceGu._U_parameter_
+  faces` (not `merge_periodic_uv`, a different function the same
+  commit also touched, for the torus case it was actually built for)
+  replaced the old "reproject `u0` only, add the face's own raw width"
+  scheme with "reproject `u0` AND `u1` independently, then unwrap `u1`
+  to within half a period (`pi`) of `u0`, take `(min, max)`" -- correct
+  for the antiparallel-axis case it was built for, but silently wrong
+  whenever a face's own real angular width exceeds `pi` (half a turn):
+  confirmed live, `placa2.stp`'s own face19 (a `GCone` fragment) has a
+  real width of ~249 degrees -- the half-period unwrap snapped its
+  reprojected `u1` to the WRONG periodic branch, truncating its
+  reported extent to ~110 degrees (missing ~139 degrees of real
+  coverage), which is exactly the "gap" `arc_extent` then correctly
+  (given the corrupted input) refused to stitch.
+  **Fix**: `_U_parameter_faces` now reuses `_reprojected_range` (the
+  SAME helper `ac8b6e3` already built for `merge_periodic_uv`, which
+  determines shift-vs-reflection from 2 of a face's own real vertices --
+  farthest apart in their own values, never from an arbitrary interior
+  point or from `u0`/`u1` directly -- so it never assumes a face's own
+  width is small) instead of the separate, ad-hoc half-period-unwrap
+  scheme that broke on a wide face. Per direct user instruction ("no
+  hay que deshacerlo sino combinar las dos") this is a combination, not
+  a revert: the antiparallel-axis handling `ac8b6e3` was built for is
+  fully preserved (it's the exact same underlying mechanism, just
+  invoked through the already-more-careful, vertex-based helper instead
+  of a second, less careful implementation of the same idea inline).
+  **Verified**: `placa2.stp` decomposes and runs the full pipeline
+  (`decompose_solids`+`build_solid_definition`+`build_void`+
+  `export_csg`) end to end. `Mixed/base_all8_to_cylinder.stp` (the
+  exact fixture `ac8b6e3`'s own antiparallel-axis fix was built for) --
+  re-tested directly, not just reasoned about: real difference found in
+  decomposed-piece volumes (one piece 4249.8191 -> 4266.52 mm^3, a 16.7
+  mm^3 shift), but relative to the whole solid's own total (~793850
+  mm^3) that's only ~2.1e-5 relative -- the same order of ordinary
+  BOPAlgo split-tessellation noise already documented elsewhere in this
+  file (e.g. `placa.stp`'s own ~5.3e-6, `struct_plate3.stp`'s own
+  ~7e-6), not a correctness regression. Full `tests/geo` +
+  `test_cadtocsg.py` + `test_csgtocad.py`: 219 passed/14 skipped, 0
+  failures (up from 218 passed/1 failure -- the `placa2.stp` test
+  itself, `test_conversion[input_step_file5]`, now passes). A full
+  corpus re-run (175 files, excluding `Big_*`): conversion 162/175 (up
+  from 161/175 -- `placa2.stp` is the one that moved from failing to
+  OK; the other 13 are the same, already-known set: 4 pre-existing
+  timeout/crash failures, 9 non-solid open-shell test fixtures). A full
+  corpus d1suned stochastic-volume check (NPS default, both `before`
+  and `after` this whole day's changes run explicitly for comparison on
+  the 2 files that came back severely wrong): 93.3% of 225 solid-cell
+  tallies within 2 sigma, 0 lost particles anywhere, exactly 3 files
+  beyond 3 sigma -- `RoundCorners/shed_solid.stp` (3.04 sigma, the
+  same already-documented MC-noise-on-a-small-cell case from elsewhere
+  in this file), and 2 SEVERE, confirmed PRE-EXISTING failures
+  unrelated to any of today's changes: `Mixed/base_all8_to_cylinder.
+  stp` (badly wrong both before today's fixes, 33 sigma/10 lost
+  particles, and after, 98 sigma/1 lost particle -- some other,
+  already-present bug, not investigated further this session) and
+  `RoundCorners/rrc21.stp` (bit-identical before and after today's
+  changes, 43.9 sigma either way -- completely unaffected, confirmed by
+  direct before/after d1suned comparison, not just inference). Neither
+  of these 2 pre-existing failures is caused by, or fixed by, any
+  change in this entry -- flagged here as a known, open, unrelated gap
+  for a future session, not acted on further today.
+
+- **`tangent_cut_plane`/`curved_edge_plane`/`line_edge_tangent_plane`
+  (`decom_utils_generator.py`), landed earlier the same session as the
+  entry above, commit `d2ee89f`.** When a cylinder/cone/sphere
+  candidate about to be yielded by `cylinder_generator`/
+  `cone_generator`/`sphere_generator` is near-tangent to an adjacent,
+  different-surface face along one of its own boundary edges, these
+  substitute the plane through that shared edge as the cutting
+  candidate instead of the curved surface itself -- cutting right at a
+  near-tangent line risks a degenerate, sliver-producing or
+  non-separating result (confirmed live, `Mixed/
+  base_all8_to_cylinder.stp`: a cylinder exactly tangent to a torus left
+  `generic_split`'s own candidate search unable to split that fragment
+  at all). `line_edge_tangent_plane` covers the 2 real straight-line-
+  tangent-edge cases (cylinder/cone tangent to a plane; cylinder tangent
+  to a cylinder, via each pair's own established normal-direction
+  derivation) with explicit degenerate-direction guards (a zero-length
+  cross/radial vector returns `None` instead of raising dividing by
+  zero); `curved_edge_plane` covers a Circle/Ellipse/planar-BSpline
+  tangent edge, reusing the same construction `torus_bound_planes`
+  already had inline (now factored out and shared). New
+  `Tolerances.tangent_angle` (default 5 degrees, per direct user
+  estimate) gates how near "tangent" must be -- deliberately generous,
+  since per direct user design a wrong substitution only costs
+  decomposition optimality (the candidate just fails to separate
+  anything, like any other rejected one), never correctness. Wired into
+  `next_roundCorner`'s own per-corner (`not multi_round`) and
+  whole-group (`multi_round`) fallbacks too, checking each corner's own
+  real cylinder face for a near-tangent neighbor before ever yielding it
+  or building the MultiRoundCorner.
+
+- **`meta_surfaces_utils.py::spline_2D` (BSpline edge planarity),
+  landed in the same commit `d2ee89f`.** Now tolerates a real terminal
+  kink (the reconstruction artifact of a boolean cut) whose own knots
+  together span a negligible fraction of the edge's total arc length,
+  instead of rejecting the WHOLE edge as non-planar over a couple of
+  knots at one end. New `SPLINE_PLANARITY_OUTLIER_LENGTH_FRAC` (1e-2,
+  `geo/constants.py`) -- measured on the one real fixture this was
+  built for (`base_all8_to_cylinder.stp`'s own call0037 face0 edge): 2
+  of 21 knots deviate ~89 degrees (a genuine local kink) but together
+  span only ~0.235% of the edge's own 2.87mm length; a ~40x margin kept
+  above that measured case. `edge_1D`/`spline_2D`'s own straight-line
+  check also moved from `NUMERIC_TOL` to a new, dedicated
+  `EDGE_CURVATURE_TOL` (1e-4).
+
+- **`next_Can` (`decompose/generators.py`) truncated `build_can_params`'s
+  own return to `params[0:3]` before building `CanParams`, fixed
+  2026-10-25 -- root cause of the Can "sewing composite surface"
+  construction (see "Known open items" -> Shared/cross-cutting) never
+  actually running for ANY real Can candidate, despite every unit test
+  passing.** This truncation pre-dates this session (it already dropped
+  `cyl.Orientation`, read separately as the outer `GeounedSurface`'s own
+  3rd positional argument, `params[3]`) -- but once `build_can_params`
+  gained 2 new trailing elements (`Edge1`/`Edge2`, the real edges needed
+  by `Gmake_sewn_can`), the same slice silently dropped those too.
+  Confirmed live via direct instrumentation across the whole real
+  `Solidos/test_models/Cans/` corpus: EVERY real candidate reported
+  `surf.Edge1 == [] and surf.Edge2 == []` at the `makeCan` call site,
+  even though `build_can_params` itself (traced separately, in
+  isolation) returned non-empty edges every time -- `next_truncCone`'s
+  own, sibling call site (`GeounedSurface(("TCone",
+  build_tcone_params(cs)))`) was never sliced this way, which is exactly
+  why the TCone sewing path (above) didn't have this specific bug, only
+  its own separate `ConeParams.Cone` one. **Fix**: `next_Can` now passes
+  the full `params` tuple through (`GeounedSurface(("Can", params,
+  params[3]))`), matching `next_truncCone`'s own unsliced call exactly.
+  **Verified**: re-running the same corpus-wide trace after the fix,
+  every real Plane/Sphere/Cone-closed Can candidate now reports non-empty
+  `Edge1`/`Edge2` and actually dispatches into `Gmake_sewn_can`.
+- **`_wire_from_edges` (`geo/{occ,ocp}/sewn_composite.py`, shared by
+  TCone and Can) could raise a native `StdFail_NotDone` instead of
+  returning cleanly, fixed 2026-10-25 -- found live on
+  `Cans/pipe.stp`/`pipe1.stp` (a real multi-kink pipe) once the
+  `next_Can` fix above let real candidates reach it for the first
+  time.** One real candidate's own detected "shared edges" for one end
+  came back as 2-3 segments with NO matching endpoints between them AT
+  ALL (confirmed by printing every edge's own vertex coordinates: e.g.
+  one segment ending at `(-9153.957, 14494.3606, -3102.5221)`, the next
+  starting at `(-9105.8989, 14495.1725, -3131.247)`, ~60mm apart) -- a
+  genuine detection/geometry defect on this one candidate, not an
+  ordering problem the already-existing `_order_wire_edges` reordering
+  step (added earlier the same day for a DIFFERENT, real ordering issue
+  on this same file -- see below) could ever fix; `_order_wire_edges`
+  correctly returns `None` for exactly this case, but the function kept
+  trying to force a wire through the unordered edges anyway, and
+  `BRepBuilderAPI_MakeWire.Wire()` raised rather than reporting
+  `IsDone()==False` first.
+  **The earlier, separate ordering bug this same function already had
+  (also found on `pipe.stp`/`pipe1.stp`, fixed first)**: a real closing
+  curve represented as 2+ edge segments isn't guaranteed to arrive in
+  connectable order, and `BRepBuilderAPI_MakeWire.Add()` only ever
+  connects a new edge to the wire's own CURRENT open end -- fixed by
+  reusing `_order_wire_edges` (`repair.py`, already validated for this
+  exact failure mode elsewhere in the repair cascade) to reorder the
+  edges first.
+  **Fix (the disconnected-edges case)**: `_wire_from_edges` now returns
+  `None` (never raises) both when `_order_wire_edges` itself reports no
+  valid loop, and as a last-resort `try`/`except` around `.Wire()`
+  itself (confirmed live: `IsDone()` alone still reported `True` right
+  before `.Wire()` raised for this exact case). `None` now propagates
+  cleanly up through `_tcone_cap_face`/`_can_cap_face` ->
+  `Gmake_sewn_tcone`/`Gmake_sewn_can` -> `makeTCone`/`makeCan`, which
+  fall back to `build_complex_shape` for that one candidate -- the same
+  "sewing prerequisites not met" fallback already used for a missing
+  `Edge1`/`Edge2` or an unsupported closing-surface type, not a crash.
+  **Verified**: the whole real `Cans/` corpus (14 files) converts
+  cleanly end to end after this fix, with zero crashes (confirmed via a
+  dedicated corpus-wide trace instrumenting `makeCan` directly). A
+  before/after written-MCNP-text diff (sewing vs. a forced
+  `build_complex_shape` fallback for every candidate) is byte-identical
+  (modulo Creation Date) for every file in the corpus EXCEPT
+  `pipe.stp`/`pipe1.stp` themselves, where sewing finds a genuinely
+  finer decomposition (5 pieces vs. 3, identical total volume to 1e-5
+  relative) -- a real correctness difference, not noise: Monte Carlo
+  point-sampling (200000 samples per mode) against the true CAD solid on
+  that file's own first written cell confirms sewing is the correct one
+  (0 missed material either way, but only 2% of its own true volume
+  over-included for sewing -- ordinary sampling-boundary noise, matching
+  this project's own established "a few parts in 10^5" precedent for a
+  correct cell -- vs. 158% over-included for the old cascade's own, less
+  precise merge of this specific candidate).
 - **`Gfuse_solids` (`geo/solid_ops.py`) could leave a face whose
   `Surface` is `None` behind, fixed 2026-10-15 -- root cause of
   `simple_solid_definition` crashing with a bare `KeyError:
@@ -4041,6 +4950,277 @@ gaps for whenever it's picked back up:
 
 ### Shared / cross-cutting (touches both pipelines, or is test-fixture housekeeping)
 
+- **"Sewing composite surface" initiative, branch `sewing-composite-surface`,
+  started 2026-10-24, closed out 2026-10-26.** Builds a composite
+  meta-surface's own cutting-tool shell (used by `generic_split` as a
+  `Gsplit` candidate, via `build_shape_functions.py::makeMultiPlanes`/
+  `makeRoundCorner`/`makeTCone`/`makeCan`/`makeMultiRoundCorner`) by
+  sewing its real, analytically-trimmed component faces together
+  directly, in `geo/{occ,ocp}/sewn_composite.py` — in place of
+  `build_complex_shape`'s own recursive `BuildDepth`/`Gfuse_solids`
+  boolean cascade, now kept only as each composite's own documented,
+  narrow fallback (a missing real edge, an unsupported topology, or a
+  native construction failure) -- every composite type (MultiPlane,
+  RoundCorner, TCone, Can, MultiRoundCorner) is sewn by default as of
+  this date, see the MultiRoundCorner entry below for the last one.
+  Motivated
+  directly by the user: once sewing could reliably build these shapes,
+  there was no remaining reason to keep the `freecad` engine around at
+  all (its own bundled OCCT has no equivalent for this and several other
+  post-migration features) -- closing out that whole engine, see
+  "Current architecture" above.
+  Three design principles, confirmed directly by the user (2026-10-24)
+  and restated in `geo/{occ,ocp}/sewn_composite.py`'s own module
+  docstring: (1) the tool doesn't need to be a closed, valid solid -- an
+  open shell, bigger than the real solid, is enough (`BOPAlgo_Splitter`
+  already accepts a bare face as a cutting tool for every basic surface
+  today; a multi-face shell is a direct generalization); (2) it doesn't
+  need to know which side has material -- that's resolved afterward, the
+  same way it already is for every other candidate in `generic_split`;
+  (3) reuse the real edge(s) already found during composite *detection*
+  as the shared seam, instead of re-deriving a tangency/junction curve
+  analytically.
+  **Progress, each case genuinely different from the last, newest
+  first:**
+  - **Can (`Gmake_sewn_can`), 2026-10-25/26, closed out** -- same idea as
+    TCone (a cylinder, closed 360 degrees, instead of a cone), generalized
+    to all 4 closing-surface types a Can can legitimately have (plane,
+    sphere, cone, cylinder), coaxial or not, uniformly. Went through 3
+    design iterations the same week before landing on the final one below
+    -- kept here because each iteration's own failure mode is a real,
+    re-discoverable trap, not just historical trivia:
+    1. First implementation (2026-10-25): coaxial-only parametric trim for
+       sphere/cone, `Gcommon`-based for the general case. Superseded once
+       both were found to generalize.
+    2. Second implementation (2026-10-26): every face (main body AND both
+       caps) built uniformly by reusing the real closing curve as a wire
+       (`_wire_from_edges`) + `_sign_corrected_face`, joining the main
+       body's 2 closing curves via a synthetic double seam
+       (`_join_boundary_wires`). Validated end to end against the real
+       motivating fixture, `Cans/barrel_left.stp` (a R=395 bore through a
+       R=1936.8/1879.6 barrel wall, non-coaxial, 2 Can candidates, 0
+       fallbacks, decomposed volume conserved to 4e-8 relative) -- but
+       broke the instant either closing surface was COAXIAL with the main
+       cylinder (sphere/cone caps on a synthetic test fixture): `Gsplit`
+       against the resulting tool silently returned the box uncut. Root-
+       caused via direct numeric derivation, not guessed: a face that
+       sweeps a FULL 360 degrees in U (any main body or cap bounded by an
+       undivided, single circular edge) cannot be represented by a single
+       real-valued pcurve per edge without a literal one-period
+       discontinuity at the seam vertex -- the edge's own 2 ends, forced
+       by its own 2*pi sweep to differ by exactly one period, cannot
+       simultaneously satisfy BOTH of its neighbors in the joined wire,
+       whose own independently-sampled branches can each only agree with
+       ONE of the two. Tried and failed: shifting a mismatched edge's
+       whole pcurve by a period (always breaks the OTHER connection
+       instead); giving the self-looping edge 2 distinct vertex objects
+       at its own one physical point, mirroring the user's own proposed
+       fix -- blocked by OCCT itself, which silently merges 2 coincident
+       points back into one vertex via `BRepBuilderAPI_MakeEdge(curve, p,
+       p, first, last)`, and raises `StdFail_NotDone` if 2 pre-built,
+       genuinely distinct `TopoDS_Vertex` objects are passed explicitly
+       instead.
+    3. **Final design (2026-10-26)**: per direct user decision, extend
+       `Gmake_sewn_tcone`'s own already-working "no wire at all" technique
+       (a direct parametric trim, `BRepBuilderAPI_MakeFace(surface, 0,
+       2*pi, v_min, v_max)`) to the Can's main body AND both caps, instead
+       of the wire-based reconstruction -- sidestepping the discontinuity
+       above entirely, since no edge/vertex is reused for these faces at
+       all. `_v_extent_of_boundary` (`geo/{occ,ocp}/sewn_composite.py`)
+       finds `v_min`/`v_max` directly from the real edges: samples each
+       non-degenerate edge's own curve at 3 points and keeps it only if
+       all 3 agree on V within `NUMERIC_TOL` (a "flat", V-constant circle
+       or arc -- immune to the U-branch ambiguity above, since that only
+       ever corrupts U, never V); a degenerate edge (a true pole/apex)
+       contributes its own single V directly. A real sphere/cone cap's
+       own native topology also carries 2 non-flat MERIDIAN edges
+       connecting the tangency circle to the pole (confirmed live, not a
+       defect) -- these are skipped for V-extent purposes, only checked
+       to stay within the flat edges' own range (a genuinely out-of-range
+       non-flat edge means the real, non-coaxial case, correctly falling
+       through). `_flat_periodic_trim` returns `None` (falling back to
+       the wire-based `_main_body_face`/`_cap_face` branch, step 2 above)
+       whenever the surface isn't U-periodic (`GPlane`, always wire-based)
+       or no edge is flat (the general non-coaxial case) -- `barrel_left.
+       stp` re-verified after this change: still 2/2 Can candidates sewn,
+       0 fallbacks, volume conserved exactly (0.0 relative).
+       `_order_wire_edges` (`geo/{occ,ocp}/repair.py`) also gained a real,
+       independent fix in the same investigation: at a vertex touched by
+       more than 2 edges (e.g. a cap's own pole, touched by 2 seam copies
+       AND a degenerate self-loop), the old greedy "first matching edge in
+       list order" choice could strand a self-loop edge with no remaining
+       connection -- fixed by preferring a self-loop match over a bridging
+       one whenever both are available at the current vertex (a self-loop
+       must be visited at its own single vertex regardless of when, so
+       taking it immediately can never block reaching anywhere else).
+       Verified: `tests/geo/test_sewn_composite_can_{occ,ocp}.py` (4 tests
+       each, parametrized over a synthetic domed-can (sphere) and
+       nozzle-can (cone) fixture, both the watertight-shell check and a
+       real `Gsplit`-against-a-bigger-box correctness check) green on
+       both engines; full `tests/geo` + `test_cadtocsg.py` +
+       `test_csgtocad.py` green on both engines (ocp 219 passed/12
+       skipped, occ 238 passed/6 skipped -- occ's own 3 always-skipped
+       `GEOUNED_CAD_ENGINE`-default test files excluded, a pre-existing,
+       unrelated environment issue); `barrel_left.stp` end to end as
+       above. `CanParams` gained `.FaceEdges1`/`.FaceEdges2` (the closing
+       face's own COMPLETE real boundary, not just the tangency curve
+       shared with the cylinder -- `build_can_params`'s own `s.Edges`,
+       `functions.py`), threaded through `makeCan` -- needed for the cap
+       construction to see a genuine frustum/degenerate-apex boundary
+       correctly, same principle as `TConeParams.Edge1`/`.Edge2`. The
+       entirely-superseded `_pole_cap_face`/`_degenerate_pole_wire`
+       machinery from iteration 2 was deleted outright, not kept as a
+       fallback.
+  - **TCone (`Gmake_sewn_tcone`), 2026-10-25** -- 1 cone, closed 360
+    degrees, + 2 real planar closures (`get_tcone_surfaces` always
+    requires both closing surfaces to be a `GPlane`). Genuinely
+    different design from RoundCorner/MultiPlane: a TCone is already a
+    topologically CLOSED shell, so none of points 1/2's own "oversized,
+    free-sided" reasoning applies -- confirmed, tried, and reverted:
+    reusing the 2 real closing edges as one wire (a closed loop + a
+    synthetic seam, the standard OCCT idiom for a periodic surface
+    trimmed between 2 full iso-curves) looked right (passed
+    `BRepCheck_Analyzer`) but still made `BOPAlgo_Splitter` produce a
+    wrong, volume-inconsistent split downstream. Replaced with a direct
+    parametric trim (`BRepBuilderAPI_MakeFace(surface, 0, 2*pi, vmin,
+    vmax)`, no wire, no seam -- confirmed empirically to always come
+    back valid), `vmin`/`vmax` found by projecting one real point of
+    each closing curve onto the cone's own native V parameter --
+    confirmed NOT the axial height from the apex (`Geom_ConicalSurface`'s
+    own V is the SLANT distance).
+    **Critical production bug found and fixed the same day**:
+    `makeTCone` unwrapped `surf.Cone.Surf` directly as the cone's own
+    Apex/Axis/SemiAngle params, but `surf.Cone.Surf` is a `ConeParams`
+    (itself wrapping `.Cone.Surf` as the real `ConeOnlyParams`) -- so
+    `.Apex`/`.Axis`/`.SemiAngle` raised `AttributeError` on every real
+    TCone candidate, silently caught by `generic_split`'s own
+    candidate-loop `except Exception:` and logged at `info` level, so
+    this sewing path had **never actually run in production** despite
+    passing every targeted unit test (which called `Gmake_sewn_tcone`
+    directly, bypassing the buggy wrapper). Found on `Hollow_plates/
+    placa.stp`, where the TCone never got built at all. Fixed by the
+    extra `.Cone.Surf` unwrap, matching the established nested-params
+    pattern already used by `makeRoundCorner` (`surf.Cylinder.Surf.
+    Cylinder`).
+  - **RoundCorner (`Gmake_sewn_round_corner_cylinder`) and MultiPlane
+    (`Gmake_sewn_plane_pair`/`Gmake_sewn_multiplane_chain`), 2026-10-24.**
+    The first 2 cases, validating the sew-with-a-real-edge mechanism
+    (MultiPlane first, with no curved-surface tangency math involved,
+    then RoundCorner, the first composite that genuinely still paid for
+    `build_complex_shape`'s own cascade). A RoundCorner's own cylinder
+    face is bounded in the angular (U) direction by its 2 real
+    (extended) tangent edges, and in the axial (V) direction by a
+    `span` margin, via 2 new circular-arc "cap" edges on the cylinder's
+    own real Center/Axis/Radius -- `BRepBuilderAPI_MakeFace(surface,
+    wire)` alone came back invalid/zero-area for this mix of a reused
+    straight generatrix edge and a freshly-built arc edge (confirmed:
+    the computed (u, v) trim was exactly right, the auto-pcurve
+    computation itself was what failed); fixed via
+    `_substitute_face_surface` (this project's own already-validated
+    recipe for attaching a correct pcurve to an edge that doesn't have
+    one yet on a given surface, originally built for
+    `Gsubstitute_spline_quadrics`), not a `ShapeFix_Face` pass (which
+    recovered a valid face but silently rebuilt one of the 2 reused
+    edges, defeating point 3's whole purpose). `MultiPlane` was
+    generalized the same day from a 2-plane pair to an N-plane open
+    chain (`Gmake_sewn_multiplane_chain`), detected via
+    `functions.py::_multiplane_chain_order` (is the real adjacency graph
+    among the deduplicated planes a simple path?).
+  - Also the same day (2026-10-24): `get_roundcorner_surfaces`
+    (`meta_surfaces.py`) gained `_farthest_corner_plane_pair` -- when
+    `get_adjacent_cylplane` finds more than 2 corner-plane candidates for
+    a cylinder, picks the pair whose real edges draw the LONGEST ARC on
+    the cylinder's own face (via `cyl_shell.Surface.parameter()`, with
+    angle unwrapping across the branch cut), not the straight-line-3D-
+    distance-farthest pair tried and reverted first. Found on
+    `PiezaDavid.stp` (user-reported: a real R=85 cylinder with 2
+    candidate planes at py=40/py=-40 wasn't being picked as a
+    RoundCorner at all).
+  - **MultiRoundCorner (`Gmake_sewn_multi_round_corner`), 2026-10-26,
+    closes out the whole "sewing composite surface" initiative** (every
+    composite type now sewn, no composite left on `build_complex_shape`
+    by default). Generalizes `Gmake_sewn_round_corner_cylinder` from 1
+    corner to N chained corners (an open chain or a closed ring,
+    sharing a junction plane between each pair of neighbors) via the
+    exact same per-face recipe: an oversized plane for every real
+    end plane, an oversized plane for every SHARED junction (built from
+    BOTH neighbors' own real tangent edges, `_oversized_plane_face_
+    two_edges` -- the same helper `Gmake_sewn_multiplane_chain` already
+    uses for its own interior links), an oversized cylinder per corner.
+    `build_shape_functions.py::makeMultiRoundCorner` groups each
+    corner's own 2 real planes (`RoundCornerParams.Planes`) into
+    `shared_planes`/`open_planes` by geometric identity
+    (`is_same_oriented_plane_surface`), NOT by `MultiRoundCornerParams.
+    Corners`' own list order -- confirmed by reading `meta_surfaces.py::
+    get_roundcorner_surfaces`'s own recursive detection walk, this list
+    is NOT in chain-sequential order (the walk starts at an arbitrary
+    entry corner and explores BOTH of its own 2 directions in turn,
+    appending each direction's own results in sequence -- so the
+    starting corner is NOT necessarily at either end of the final
+    list); a plane bordered by more than 2 corners (not a simple
+    chain/ring) falls back to `build_complex_shape`, mirroring
+    `Gmake_sewn_multiplane_chain`'s own identical caveat. No new
+    `geo`-level edge-ordering/pcurve machinery was needed at all --
+    unlike Can, every face here is a plain plane or cylinder, the same
+    2 types `Gmake_sewn_round_corner_cylinder`/`Gmake_sewn_multiplane_
+    chain` already build without any periodic-surface complications.
+    Verified: `tests/geo/test_sewn_composite_multi_round_corner_
+    {occ,ocp}.py` (a real, `BRepFilletAPI_MakeFillet`-built 2-corner
+    open chain -- both fillets on the box's own x=10 face, sharing it
+    as the junction plane -- watertight-shell check + a real
+    `Gsplit`-against-the-sharp-box correctness check, exact to the
+    closed-form wedge-volume formula) green on both engines; full
+    `tests/geo` + `test_cadtocsg.py` + `test_csgtocad.py` green on both
+    engines, zero regressions (each engine's own exercised subset, same
+    pre-existing cross-engine pytest-collection-order skip pattern
+    every other `_occ.py`/`_ocp.py` sewn-composite test pair already
+    has -- not a regression); end to end against a real fixture with
+    genuine MultiRoundCorner candidates
+    (`Decomposed/SCDR_solid19_solid26.stp`, 2 solids): 12 real
+    `Gmake_sewn_multi_round_corner` calls, 0 fallbacks, decomposed
+    volume conserved to the same ~1e-14 relative noise floor as the
+    other already-closed composites.
+  **Remaining, as of 2026-10-26**: none -- every composite type
+  (MultiPlane, RoundCorner, TCone, Can, MultiRoundCorner) is now sewn
+  by default, with `build_complex_shape` kept only as each one's own
+  documented, narrow fallback (missing real edges, an unsupported
+  topology, or a native construction failure).
+- **Development-time debug mode for exception-swallowing fallbacks,
+  `GEOUNED_STRICT_EXCEPTIONS`, 2026-10-25.** Motivated directly by the
+  `ConeParams.Cone`/TCone bug above: the codebase has many "never let
+  one candidate's/one repair step's failure abort an otherwise-fine
+  operation" `except Exception:` blocks, by design -- but they swallow a
+  genuine programming bug exactly as readily as an expected, recoverable
+  failure, which is how that bug stayed hidden in production despite
+  passing every targeted unit test. A plain boolean flag was tried
+  first and found too coarse: enabling it made every such block raise,
+  which broke 12 tests outright -- not because they exposed real bugs,
+  but because several of these blocks (`Gmerge_coplanar_planes`,
+  `Gfuse_solids`'s own opportunistic refine/substitute attempts, the
+  `geo/{occ,ocp}/repair.py` cascades, the decompose cache's own
+  read/write guards, ...) have an explicit "never raises" CONTRACT other
+  code structurally depends on, and fire ROUTINELY on real, complex
+  geometry as part of ordinary operation (confirmed live,
+  `testing/inputSTEP/BC.stp`: `Gmerge_coplanar_planes`'s own
+  `BRepBuilderAPI_Sewing.Perform()` call hits a native
+  `Standard_NoSuchObject` there not as a bug, but as routine behavior).
+  **Fix, per direct user design** ("poner niveles... codificado en
+  binario"): `geo.STRICT_EXCEPTIONS` is a bitmask (read once at import
+  time from the env var, matching `CAD_ENGINE`'s own convention) of 2
+  levels -- `STRICT_LEVEL_CANDIDATE` (1): candidate-SELECTION loops only
+  (`generic_split`'s own search, `_try_coaxial_cone_split`, GEOReverse's
+  `SplitSolid`) -- confirmed safe against the full test suite and a real
+  pipeline run, and exactly what would have caught the `ConeParams.Cone`
+  bug immediately; `STRICT_LEVEL_REPAIR` (2): the low-level "never
+  raises"-contract repair/fallback primitives above -- confirmed noisy
+  and pipeline-breaking BY DESIGN, useful only to inspect one specific
+  repair step in isolation, never the full suite. `0` (default) is
+  unchanged; `3` enables both. Applied to every `except Exception:`
+  block found across `geo/` and `GEOUNED/`, each classified by its
+  actual role rather than applied uniformly; 2 sites deliberately left
+  untouched as normal control flow, not error-swallowing (pythonocc-
+  core's own `DownCast`-raises-instead-of-returning-`None` shim; the
+  Levenberg-Marquardt solver's own singular-matrix retry).
 - **`GEOUNED`'s `build_region/` vs `GEOReverse`'s `CAD/buildSolidCell.py`+
   `CAD/splitFunction.py`, unified 2026-09-17/18** (supersedes the
   "remain two separate implementations... no further code has moved
@@ -6390,8 +7570,11 @@ gaps for whenever it's picked back up:
 
 ## Environment notes
 
-- `GEOUNED_CAD_ENGINE` selects the geometry backend: `ocp` (default),
-  `occ` (pythonocc-core/SWIG), or `freecad`.
+- `GEOUNED_CAD_ENGINE` selects the geometry backend: `ocp` (default) or
+  `occ` (pythonocc-core/SWIG). The original third engine, `freecad`, was
+  removed entirely 2026-10-24 (see "Current architecture" and "Known
+  open items" -> Shared/cross-cutting -> "sewing composite surface") --
+  the env var now raises `ValueError` for any other value.
 - The pyOCC engines run in dedicated conda environments, not the
   default Python: `pyoccenv` (pythonocc-core,
   `C:\Users\Patrick\Apps\Conda\envs\pyoccenv\python.exe`) and `ocpenv`
@@ -6399,9 +7582,9 @@ gaps for whenever it's picked back up:
   `reference-pyoccenv-path`/`reference-ocpenv-path` memories.
 - Always use PowerShell, not Bash, to invoke either pyOCC env's
   `python.exe` directly — Bash gives exit 127 with zero output for
-  reasons never root-caused. FreeCAD and either pyOCC engine cannot
-  coexist in one process (a bundled-Python DLL conflict) — never mix
-  engines in one invocation.
+  reasons never root-caused. occ and ocp still cannot coexist in one
+  process (a bundled-Python DLL conflict) — never mix engines in one
+  invocation.
 - Workshop conversion/verification scripts (batch conversion, d1suned
   runs, corpus diffs) already exist under `SolidTestMCNP/scripts/` on
   the WSL side — check there before writing a new ad-hoc script (see

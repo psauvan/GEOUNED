@@ -25,6 +25,7 @@ import math
 
 from .constants import (
     NUMERIC_DOUBLE_TOL,
+    POINT_POINT_TOL,
     RELATIVE_TOL_ABS_FLOOR,
 )
 from .vector_geometry import GVector
@@ -798,3 +799,158 @@ def convex_planes(plane_list, zaxis, closed) -> tuple[bool, str]:
             p0 = p1
 
     return convex, orientation
+
+
+def convex_from_points(sets):
+    same_point = lambda a, b: (a - b).length < POINT_POINT_TOL
+    
+    def same_segment(sa, sb):
+        match = (
+            (same_point(sa[0], sb[0]) and same_point(sa[1], sb[1])) or
+            (same_point(sa[0], sb[1]) and same_point(sa[1], sb[0]))
+        )
+        return match
+        
+    pair_match = lambda pa, pb : any(same_segment(sa,sb) for sa in pa for sb in pb)
+
+    n = len(sets)
+    boundary_pairs = [(s[0:2], s[2:4]) for s in sets]
+
+    # looking for not matching pairs
+    for i in range(n-1):
+        match_count = 0
+        two_bounds = False
+        pi = boundary_pairs[i]
+        for j in range(n):
+            if i == j:
+                continue
+            pj = boundary_pairs[j]
+            if pair_match(pi, pj):
+                match_count += 1
+                if match_count == 2:
+                    two_bounds = True
+                    break
+        if not two_bounds:
+            break        
+               
+    # sort pairs
+    pairs_chain = [pi]
+    del(boundary_pairs[i])
+    while len(boundary_pairs) > 0:
+        for j, pj in enumerate(boundary_pairs):
+            if pair_match(pairs_chain[-1], pj):
+                pairs_chain.append(pj)
+                del (boundary_pairs[j])
+                break
+        else:
+            return False  # not all pairs can be chained together    
+
+    # flush point into chain list
+    sorted_points = []
+    p0, p1 = pairs_chain[0:2]
+    if same_segment(p0[1], p1[0]) or same_segment(p0[1], p1[1]):
+        sorted_points.extend(p0[0][0:2])
+        sorted_points.extend(p0[1][0:2])
+    else:    
+        sorted_points.extend(reversed(p0[1][0:2]))
+        sorted_points.extend(reversed(p0[0][0:2]))
+
+    for pj in pairs_chain[1:]:
+        pi = sorted_points[-2:]
+        if same_segment(pi, pj[0]):
+            sorted_points.extend(pj[1][0:2])
+        else:    
+            sorted_points.extend(reversed(pj[0][0:2]))
+
+    if two_bounds:
+        closed = True
+        tounching_points = True
+    else:    
+        closed = False
+        tounching_points = same_point(sorted_points[0], sorted_points[-1])
+
+    if tounching_points and closed:
+        v0 = (sorted_points[0] - sorted_points[-1]).normalized()
+        v1 = (sorted_points[1] - sorted_points[0]).normalized()
+        istart = 1  
+    elif tounching_points and not closed:
+        v0 = (sorted_points[0] - sorted_points[-2]).normalized()
+        v1 = (sorted_points[1] - sorted_points[0]).normalized() 
+        istart = 1
+    else:
+        v0 = (sorted_points[1] - sorted_points[0]).normalized()
+        v1 = (sorted_points[2] - sorted_points[1]).normalized()
+        istart = 2
+ 
+    nloop = len(sorted_points) - 1
+    ref = v0.cross(v1)
+    if abs(ref.length) < POINT_POINT_TOL:
+        ref = None
+    else:
+        ref = ref.normalized()    
+
+    convex = True
+    for i in range(istart, nloop):    
+        v0 = v1
+        v1 = (sorted_points[i+1] - sorted_points[i]).normalized()
+        cross = v0.cross(v1)
+        if ref:
+            if abs(cross.length) < POINT_POINT_TOL:
+                continue
+            else:    
+                if ref.dot(cross) < 0:
+                    convex = False
+                    break
+        else:
+            if cross.length >= POINT_POINT_TOL:
+                ref = cross.normalized()
+    return convex    
+
+
+def convex_round_corner_points(point_sets, zaxis) -> bool:
+    """Convexity of a MultiRoundCorner group's own cross-section,
+    determined directly from each corner's own 4 real boundary points
+    rather than from the group's bounding planes alone -- orientation
+    itself is unaffected by whether the group is convex or not, and
+    stays plane-based (see convex_planes/build_roundC_params).
+
+    `point_sets` is one 4-tuple per corner (`point_p1, point_e1,
+    point_e2, point_p2` -- see meta_surfaces.py::get_roundcorner_surfaces),
+    each already ordered along that corner's own boundary (p1-side far
+    point, tangent point e1, tangent point e2, p2-side far point).
+    Every point is projected onto one common plane perpendicular to
+    `zaxis` first -- every cylinder of one MultiRoundCorner group shares
+    the same axis, so the only reason these points aren't already
+    coplanar is the arbitrary height each was computed at.
+
+    A corner's own far point (point_p1/point_p2) need not match another
+    corner's own far point -- for a corner whose bounding plane's real
+    boundary is spanned directly by the two tangent lines meeting it
+    (confirmed live, 2026-10-30, RoundCorners/rc16.stp), a corner's own
+    far point from one tangent edge lands exactly on the NEIGHBORING
+    corner's own tangent point instead (point_e1/point_e2), not on that
+    neighbor's own far point -- and only ONE of a junction's 2 points
+    may coincide this way, never both. Tuples are therefore chained end
+    to end directly by `_order_round_corner_tuples`, matching each
+    one's own 2 boundary pairs -- (p1, p2) and (p3, p4) -- against
+    another tuple's boundary pair whenever at least one of their own
+    points coincides (the tangent-to-tangent pair (p2, p3) is internal
+    to one corner, never shared with another); walking the resulting
+    chain/ring and flattening it (de-duplicating every point already
+    seen earlier in the walk, not just the immediately preceding one --
+    a junction that matches on only one of its 2 points still needs the
+    OTHER, non-coincident point of each side kept as its own distinct
+    vertex) gives the ordered polygon."""
+
+    total = GVector(0.0, 0.0, 0.0)
+    count = 0
+    for s in point_sets:
+        for p in s:
+            total = total + p
+            count += 1
+    centroid = total / count
+    project = lambda point: point - zaxis * (point - centroid).dot(zaxis)
+
+    sets = [tuple(project(p) for p in s) for s in point_sets]
+
+    return convex_from_points(sets)

@@ -560,6 +560,19 @@ class MultiPlanesParams:
         self.Edges = params[1]
         self.Vertexes = params[2]
         self.Planes = params[0][:]
+        # The real component planes/junction edges/material-hint points,
+        # ordered as a simple chain (params[3]/params[4]/params[5]) --
+        # present only when `build_multip_params` found the real
+        # adjacency graph to be a single simple open chain through every
+        # deduplicated plane; `None` otherwise (a branching/star
+        # junction or a closed ring). Used by the "sewing composite
+        # surface" branch's own construction
+        # (build_shape_functions.py::makeMultiPlanes,
+        # geo/{occ,ocp}/sewn_composite.py::Gmake_sewn_multiplane_chain)
+        # instead of the box-cut cascade.
+        self.ChainPlanes = params[3] if len(params) > 3 else None
+        self.ChainEdges = params[4] if len(params) > 4 else None
+        self.ChainMaterialHints = params[5] if len(params) > 5 else None
 
     def __str__(self):
         outstr = f"""Multiplane :\n"""
@@ -575,6 +588,28 @@ class CanParams:
         self.s1_configuration = params[1][1]
         self.s2 = params[2][0]
         self.s2_configuration = params[2][1]
+        # The real edges shared between the cylinder and each closing
+        # surface (params[4]/params[5]) -- present only when
+        # build_can_params found them (always, for a normal Can -- see
+        # functions.py's own docstring there); used by the "sewing
+        # composite surface" branch's own construction
+        # (build_shape_functions.py::makeCan) instead of
+        # build_complex_shape, mirroring TConeParams.Edge1/Edge2. `[]`
+        # if the params tuple predates this field (defensive, no real
+        # caller should hit this).
+        self.Edge1 = params[4] if len(params) > 4 else []
+        self.Edge2 = params[5] if len(params) > 5 else []
+        # The closing face's own COMPLETE real boundary (every edge of the
+        # actual face in the solid, not just Edge1/Edge2's tangency curve
+        # with the cylinder) -- params[6]/params[7]. Confirmed directly by
+        # the user, 2026-10-26: reusing this real boundary exactly (be it
+        # one circular edge + a genuine degenerate apex, or two real
+        # circular edges for a frustum closing surface) is simpler and
+        # more robust than reconstructing a pole/apex boundary
+        # analytically, for both the sphere and cone cases uniformly --
+        # see geo/ocp/sewn_composite.py's own module docstring.
+        self.FaceEdges1 = params[6] if len(params) > 6 else []
+        self.FaceEdges2 = params[7] if len(params) > 7 else []
 
 
 class TConeParams:
@@ -584,6 +619,17 @@ class TConeParams:
         self.p1_configuration = params[1][1]
         self.p2 = params[2][0]
         self.p2_configuration = params[2][1]
+        # The real edges shared between the cone and each closing plane
+        # (lists -- a closed circle/ellipse boundary can be more than one
+        # edge segment), present only when `build_tcone_params` found
+        # them (always, for a normal TCone -- see `functions.py`'s own
+        # docstring there); used by the "sewing composite surface"
+        # branch's own construction (build_shape_functions.py::makeTCone)
+        # instead of BuildDepth/Gfuse_solids. `[]` if the params tuple
+        # predates this field (defensive, no real caller should hit
+        # this).
+        self.Edge1 = params[3] if len(params) > 3 else []
+        self.Edge2 = params[4] if len(params) > 4 else []
 
 
 class RoundCornerParams:
@@ -591,6 +637,18 @@ class RoundCornerParams:
         self.Configuration = params[2]
         self.Planes = params[1]
         self.Cylinder = params[0]
+        # The real tangent edges (one per plane, params[3]/params[4]) and
+        # a point on the cylinder's own real face (params[5]) -- present
+        # only when build_roundC_params found them (always, for a normal
+        # 2-distinct-plane corner); used by the "sewing composite
+        # surface" branch's own construction
+        # (build_shape_functions.py::makeRoundCorner) instead of
+        # BuildDepth/Gfuse_solids, point 3 of that design. `None` if the
+        # params tuple predates this field (defensive, no real caller
+        # should hit this).
+        self.Edge1 = params[3] if len(params) > 3 else None
+        self.Edge2 = params[4] if len(params) > 4 else None
+        self.CylinderHint = params[5] if len(params) > 5 else None
 
 
 class MultiRoundCornerParams:
