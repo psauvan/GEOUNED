@@ -519,7 +519,26 @@ def one_degenerated_torus_plane(shell):
     # centroid must project further along axis than every contour point
     # does, i.e. the contour's own extreme (the plane's position, found
     # below) sits on the far/outside end, material on the near/inside end.
-    if material.dot(axis) < max(p.dot(axis) for p in contour_points):
+    #
+    # Fixed 2026-11-08 -- the previous check, `material.dot(axis) <
+    # max(contour.dot(axis))`, does not test the right thing: flipping
+    # axis negates BOTH material's own projection and the contour's own
+    # extreme (max becomes -min), so the condition that actually holds
+    # after a flip is `material.dot(axis) < min(contour.dot(axis))`, a
+    # different inequality from the one tested before flipping -- using
+    # `max` for the decision can send material to the WRONG side of the
+    # resulting plane whenever material's projection falls strictly
+    # between the contour's own min and max (confirmed live,
+    # Torus/vv_T25.stp: the plane built this way for one torus face
+    # contained only ~8% of that face's own true neighboring material,
+    # the rest ending up wrongly outside). A midpoint comparison is
+    # robust regardless of where material's projection falls relative to
+    # the contour's own span: whichever way axis is flipped, material
+    # ends up on the same (greater-projection) side as position's own
+    # later min() choice expects.
+    contour_min = min(p.dot(axis) for p in contour_points)
+    contour_max = max(p.dot(axis) for p in contour_points)
+    if material.dot(axis) < 0.5 * (contour_min + contour_max):
         axis = -axis
 
     position = min(contour_points, key=lambda p: p.dot(axis))

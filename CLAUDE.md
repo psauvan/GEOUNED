@@ -327,6 +327,66 @@ instruction).
 
 ### GEOUNED (`CadToCsg`, the forward STEP -> CSG pipeline)
 
+- **`cell_definition_functions.py::one_degenerated_torus_plane`'s own
+  axis-flip test was wrong, fixed 2026-11-08 -- root cause of
+  `Torus/vv_T25.stp`/`vv_T13.stp` (simple, irreducible single-solid
+  fixtures, 2 degenerate torus faces each) writing a severely
+  undersized cell (d1suned-style stochastic volume check showed the
+  written definition capturing only ~7-8% of the true CAD volume).**
+  User-reported, via direct inspection: "es muy sencillo pero el
+  volumen d1suned no esta bien calculado, me temo que unos planos
+  adicionales no estan bien posicionados."
+  **Diagnosis, via in-process Monte Carlo point-sampling** (no MCNP
+  round-trip needed -- reconstructs each referenced registry primitive
+  surface directly as a `geo.GPlane`/`GCylinder`/`GCone`/`GSphere`/
+  `GTorus` via `.from_values(...)`, evaluates `m.Definition` with
+  `evaluate_three_valued`, compares against `GSolid.is_inside` ground
+  truth): for the written term `AND[1 2 4 5 6 7 8 -3]`, every surface
+  was satisfied by ~100% of true-inside sample points EXCEPT label `+8`
+  (a `Plane`), satisfied by only 7.7% -- isolating the bug to exactly
+  one of the two additional closing planes `one_degenerated_torus_plane`
+  builds for a degenerate (self-intersecting) torus face whose U and V
+  ranges are both open.
+  **Root cause**: the function's own axis-orientation decision --
+  "flip `axis` so the face's own material centroid ends up on the far
+  side from the contour's own extreme point" -- tested
+  `material.dot(axis) < max(contour.dot(axis))`. That inequality is
+  not the one that actually holds after a flip: negating `axis` negates
+  both `material`'s own projection AND the contour's own extreme (its
+  `max` becomes `-min`), so the condition that holds post-flip is
+  `material.dot(axis) < min(contour.dot(axis))`, not `< max(...)`.
+  Whenever the material centroid's own projection falls strictly
+  between the contour's own min and max (exactly the case for the
+  affected torus face on both fixtures), the old `max`-based test
+  decided the flip wrong, aiming the plane's own "inside" half-space
+  away from the real material instead of toward it.
+  **Fix**: compare against the midpoint of the contour's own `min`/
+  `max` projection instead of `max` alone -- robust regardless of where
+  the material centroid's projection falls relative to the contour's
+  own span, since whichever way `axis` ends up flipped, material lands
+  on the same (greater-projection) side that `position`'s own later
+  `min()` choice already assumes.
+  **Verified**: re-running the same MC check after the fix: label `+8`
+  now satisfied by 99.9% of true-inside points (matching every other
+  surface in the term, the residual being ordinary sampling-boundary
+  noise); `vv_T25.stp`'s own overall written-vs-true MC volume match
+  goes from ~7% to ~98% agreement (written fraction tracks the true
+  fraction within ordinary N=20000 sampling noise, `written_in_true_out`
+  staying at 0 throughout -- the fix never starts over-including
+  material, only stops under-including it). `vv_T13.stp` (same bug,
+  found by the corpus differential below, not independently
+  user-reported) verified the same way: ~99.2% match after the fix.
+  Full `tests/geo` + `test_cadtocsg.py` green on ocp (260 passed/7
+  skipped, zero regressions). A dedicated before/after differential
+  across all 38 `Solidos/test_models/Torus/*.stp` fixtures (`git
+  stash`-isolated to just this one function; comparing not just each
+  solid's written `Definition` text but every referenced registry
+  surface's own stored geometric parameters, since a flipped-but-
+  same-label plane leaves the TEXT unchanged -- a plain structural
+  diff would have missed this fix's own effect entirely) found
+  **exactly these 2 files differ, the other 36 are byte-identical** --
+  confirming the fix is precisely scoped to the signature it targets.
+
 - **`Mixed/ConeSphere.stp`'s own `ShapeUpgrade_UnifySameDomain`
   access-violation crash -- RESOLVED AT THE ROOT, 2026-11-07, branch
   `unified_healing`, superseding every earlier "accepted permanent
