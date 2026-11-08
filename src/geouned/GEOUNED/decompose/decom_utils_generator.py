@@ -112,19 +112,20 @@ def line_edge_tangent_plane(face, adjacent_face, e):
         return None  # degenerate edge -- no well-defined direction
 
     adj_surf = adjacent_face.Surface
+    first, last = e.ParameterRange
+    v0 = e.value_at(first)
+    v1 = e.value_at(last)
+    diff = v1 - v0
+    if diff.length < POINT_POINT_TOL:
+        # a closed/periodic edge: its two PARAMETER endpoints land on
+        # the same 3D point even though the edge itself has real
+        # length (e.Length, checked above, does not catch this) --
+        # no well-defined chord direction to build the cutting plane
+        # from.
+        return None
+    e_dir = diff.normalized()
+
     if type(adj_surf) is GPlane:
-        first, last = e.ParameterRange
-        v0 = e.value_at(first)
-        v1 = e.value_at(last)
-        diff = v1 - v0
-        if diff.length < POINT_POINT_TOL:
-            # a closed/periodic edge: its two PARAMETER endpoints land on
-            # the same 3D point even though the edge itself has real
-            # length (e.Length, checked above, does not catch this) --
-            # no well-defined chord direction to build the cutting plane
-            # from.
-            return None
-        e_dir = diff.normalized()
         normal = e_dir.cross(adj_surf.Axis)
         if normal.length < NUMERIC_TOL:
             return None  # degenerate: edge direction parallel to the plane's own normal
@@ -134,15 +135,9 @@ def line_edge_tangent_plane(face, adjacent_face, e):
 
     face_surf = face.Surface
     if type(face_surf) is GCylinder and type(adj_surf) is GCylinder:
-        axis_dir = face_surf.Axis
-        diff = adj_surf.Center - face_surf.Center
-        radial = diff - diff.dot(axis_dir) * axis_dir
-        if radial.length < NUMERIC_TOL:
-            return None  # coincident axes -- no well-defined radial direction
-        radial = radial.normalized()
-        first, last = e.ParameterRange
         position = e.value_at(0.5 * (first + last))
-        return GeounedSurface(("Plane", (position, radial, 1, 1)))
+        t1,t2 = face_surf.tangent_at(*face_surf.parameter(position))
+        return GeounedSurface(("Plane", (position, t1, 1, 1)))
 
     return None
 
@@ -162,7 +157,7 @@ def is_line_edge(e):
     return False
 
 
-def torus_bound_planes(solidFaces, face, *, tolerances):
+def torus_bound_planes(solidFaces, face, omitfaces, *, tolerances):
     params = face.ParameterRange
     planes = []
     if is_same_value(params[1] - params[0], twoPi, PARAM_ANGLE_TOL):
@@ -173,8 +168,21 @@ def torus_bound_planes(solidFaces, face, *, tolerances):
     for e in Edges:
         adjacent_face = other_face_edge(e, face, solidFaces)
         if adjacent_face is not None:
+            if adjacent_face.Index in omitfaces:
+                continue
             if is_same_surface(face.Surface, adjacent_face.Surface, tolerances=tolerances):
                 continue  # doesn't create plane if other face has same surface
+            if type(adjacent_face.Surface) is GCylinder:
+                if not is_same_value(face.Surface.MinorRadius, adjacent_face.Surface.Radius, tolerances.cyl_distance):
+                    continue  
+            if type(adjacent_face.Surface) is GCone:
+                p = e.Vertexes[0]
+                aperture = abs((p-adjacent_face.Surface.Apex).dot(adjacent_face.Surface.Axis))
+                if not is_same_value(face.Surface.MinorRadius, aperture, tolerances.cyl_distance):
+                    continue  
+
+            if type(adjacent_face.Surface) is (GSphere, GTorus):
+                continue  # doesn't create plane if other face is a torus    
 
         plane = curved_edge_plane(face, e)
         if plane is not None:
@@ -184,7 +192,7 @@ def torus_bound_planes(solidFaces, face, *, tolerances):
 
 
 def cks_bound_planes(solidFaces, face, omitfaces, Edges=None, *, tolerances):
-    #face can be a cylinder/cone/sphere/torus. Edges must by planar but not a straight line.
+    #face can be a cylinder/cone/sphere. Edges must by planar but not a straight line.
 
     if Edges is None:
         Edges = face.OuterWire.Edges
@@ -314,6 +322,7 @@ def tangent_cut_plane(face, solidFaces, *, tolerances, roundCorner=False):
                 return plane
         return None
 
+    found_plane = False
     for e in face.OuterWire.Edges:
         adjacent_face = other_face_edge(e, face, solidFaces)
         if adjacent_face is None:
@@ -327,8 +336,10 @@ def tangent_cut_plane(face, solidFaces, *, tolerances, roundCorner=False):
         
         if type(curve) is GLine or type(adjacent_face.Surface) is GPlane:
             plane = line_edge_tangent_plane(face, adjacent_face, e)
+            curved_edge = False
         elif planar_edges([e], tolerances=tolerances):
             plane = curved_edge_plane(face, e)
+            curved_edge = True
         else:
             plane = None  # tangent, but this edge has no supported, well-defined plane
         if plane is None:
@@ -344,8 +355,16 @@ def tangent_cut_plane(face, solidFaces, *, tolerances, roundCorner=False):
         if cos_theta <= math.cos(tolerances.tangent_angle):
             continue  # not tangent enough -- a real corner, cut by the curved surface itself
 
-        return plane
-    return None
+        found_plane = True    
+        if curved_edge:    
+            return plane
+        else:
+            pplane = plane
+
+    if found_plane:
+        return pplane
+    else:    
+        return None
 
 
 def torus_tangent_cut_surface(face, solidFaces, *, tolerances):

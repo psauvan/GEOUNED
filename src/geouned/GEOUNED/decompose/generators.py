@@ -116,7 +116,7 @@ def implicit_bound_planes(GUFaces, omitfaces, tolerances):
                 yield p
 
         elif surf_type is GTorus:
-            for p in torus_bound_planes(GUFaces, face, tolerances=tolerances):
+            for p in torus_bound_planes(GUFaces, face, omitfaces, tolerances=tolerances):
                 yield p
 
 

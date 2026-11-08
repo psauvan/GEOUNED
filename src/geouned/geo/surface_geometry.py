@@ -713,14 +713,6 @@ def find_can_plane(
 
 
 def convex_planes(plane_list, zaxis, closed) -> tuple[bool, str]:
-    center = plane_list[0].Surf.Position
-    for p in plane_list[1:]:
-        center = center + p.Surf.Position
-    center = center / len(plane_list)
-
-    ref = plane_list[0].Surf.Position - center
-    ref = (ref - zaxis * ref.dot(zaxis)).normalized()
-    orientation = "Forward" if plane_list[0].Surf.Axis.dot(ref) < 0 else "Reversed"
 
     if len(plane_list) < 3:
         if closed:
@@ -739,7 +731,29 @@ def convex_planes(plane_list, zaxis, closed) -> tuple[bool, str]:
             # unconditional False. The position/axis-based heuristic above
             # is for the open-ring case and doesn't apply here.
             return True, "Reversed"
+        
+        p0, p1 = plane_list
+        h0 = p0.Surf.Position.dot(p0.Surf.Axis)
+        h1 = p1.Surf.Position.dot(p1.Surf.Axis)
+        dotprod = p0.Surf.Axis.dot(p1.Surf.Axis)
+        pplane = (h0-h1*dotprod)*p0.Surf.Axis + (h1-h0*dotprod)*p1.Surf.Axis
+        r0 = p0.Surf.Position - pplane
+        r1 = p1.Surf.Position - pplane
+        ncross = p0.Surf.Axis.cross(p1.Surf.Axis)
+        rcoss = r0.cross(r1)
+        orientation = "Forward" if ncross.dot(rcoss) < 0 else "Reversed"
         return True, orientation
+
+    center = plane_list[0].Surf.Position
+    for p in plane_list[1:]:
+        center = center + p.Surf.Position
+    center = center / len(plane_list)
+
+    ref = plane_list[0].Surf.Position - center
+    ref = ref - zaxis * ref.dot(zaxis)
+    ref = ref.normalized()  # just in case the first plane is exactly on the axis
+    orientation = "Forward" if plane_list[0].Surf.Axis.dot(ref) < 0 else "Reversed"
+
 
     angles = []
     for i, p in enumerate(plane_list):
