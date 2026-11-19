@@ -1553,15 +1553,17 @@ class SurfacesDict(dict):
         elif surface.Type == "Torus":
             return self.add_torus(surface.Surf.Torus)
 
+    @staticmethod
+    def _plane_key(axis, angle_tol):
+        """The list a plane with normal `axis` is stored in: PX/PY/PZ when the normal is within `angle_tol` of that
+        cartesian axis, P otherwise."""
+        for key, ref in (("PX", GVector(1, 0, 0)), ("PY", GVector(0, 1, 0)), ("PZ", GVector(0, 0, 1))):
+            if surface_geometry.axes_parallel(axis, ref, angle_tol):
+                return key
+        return "P"
+
     def add_plane(self, plane, fuzzy):
-        if surface_geometry.axes_parallel(plane.Surf.Axis, GVector(1, 0, 0), self.tolerances.pln_angle):
-            key = "PX"
-        elif surface_geometry.axes_parallel(plane.Surf.Axis, GVector(0, 1, 0), self.tolerances.pln_angle):
-            key = "PY"
-        elif surface_geometry.axes_parallel(plane.Surf.Axis, GVector(0, 0, 1), self.tolerances.pln_angle):
-            key = "PZ"
-        else:
-            key = "P"
+        key = self._plane_key(plane.Surf.Axis, self.tolerances.pln_angle)
 
         # A plane is either a face of the solid (`real`) or an auxiliary plane GEOUNED builds itself (the additional
         # plane of a RoundCorner, computed from points of the cylinder, so it lands a few microns off the real plane
@@ -1571,8 +1573,20 @@ class SurfacesDict(dict):
         # auxiliary one, and when a real plane matches a stored auxiliary plane, the stored one takes the real
         # plane's geometry (keeping its number and the sense of its axis, which earlier references were signed
         # against). This makes the result independent of the order the planes are registered in.
-        stored = list(enumerate(self[key]))
-        for i, p in [s for s in stored if s[1].Surf.real] + [s for s in stored if not s[1].Surf.real]:
+        #
+        # The list is chosen with pln_angle, but an auxiliary plane is compared with add_pln_angle: a plane whose
+        # normal is within add_pln_angle of a cartesian axis can match a plane of that axis' list or of P, so both
+        # are searched -- only for pairs where one plane is auxiliary, two real planes still only meet in their own
+        # list, as before.
+        near = self._plane_key(plane.Surf.Axis, self.tolerances.add_pln_angle)
+        keys = [key] + [k for k in dict.fromkeys((near, "P")) if k != key]
+        stored = [
+            (k, i, p)
+            for k in keys
+            for i, p in enumerate(self[k])
+            if k == key or not (plane.Surf.real and p.Surf.real)
+        ]
+        for k, i, p in [s for s in stored if s[2].Surf.real] + [s for s in stored if not s[2].Surf.real]:
             if not is_same_plane(
                 plane.Surf,
                 p.Surf,
@@ -1587,8 +1601,15 @@ class SurfacesDict(dict):
                 p.Surf.Axis = axis
                 p.Surf.real = True
                 p.shape = None
+                if k != key:
+                    # the stored plane now has the real plane's normal: move it to that plane's list
+                    del self[k][i]
+                    del self.__surfIndex__[k][i]
+                    self[key].append(p)
+                    self.__surfIndex__[key].append(p.bVar)
+                    k, i = key, len(self[key]) - 1
             plane.bVar = p.bVar
-            self.__last_obj__ = (key, i)
+            self.__last_obj__ = (k, i)
             return p.bVar, True
 
         self.surfaceNumber += 1

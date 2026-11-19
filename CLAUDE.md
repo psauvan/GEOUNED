@@ -365,9 +365,19 @@ instruction).
   identical to that baseline (94.5% within 2 sigma, same 2 beyond 3 sigma
   `modelcell_cut1_1`/`shed_solid`, 0 lost particles); the user's own model
   also writes byte-identical output (there the real plane always comes
-  first). **Still open, not changed**: the PX/PY/PZ/P bucket is chosen with
-  `pln_angle`, so an auxiliary plane tilted between 1e-4 and 1e-2 rad from
-  an axis lands in `P` and is never compared with a real `PZ` plane.
+  first).
+  **Follow-up, same day: comparison across the PX/PY/PZ/P lists.** The list
+  a plane is stored in is chosen with `pln_angle`, so an auxiliary plane
+  tilted between 1e-4 and 1e-2 rad from an axis landed in `P` and was never
+  compared with a real `PZ` plane (or the reverse). `add_plane` now also
+  searches the list of the axis within `add_pln_angle` of the plane's normal
+  plus `P` (`SurfacesDict._plane_key`), but only for pairs where one plane is
+  auxiliary -- two real planes still only meet in their own list, as
+  before. A stored auxiliary plane replaced by a real one from another list
+  is moved to the real plane's list (with its `__surfIndex__` entry). 3 new
+  tests (both orders across lists, real planes kept apart); the 2 merging
+  ones fail on `c709f4e`. ocp/occ 284 passed; corpus `model.mcnp` again
+  byte-identical for all 172 converting files, and so is the user's model.
 
 - **Composite-tool construction and split fallbacks mutated shared
   sub-shapes in place, fixed 2026-11-19, commit `d46cfd6` -- root cause of
