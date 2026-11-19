@@ -1554,102 +1554,49 @@ class SurfacesDict(dict):
             return self.add_torus(surface.Surf.Torus)
 
     def add_plane(self, plane, fuzzy):
-        ex = GVector(1, 0, 0)
-        ey = GVector(0, 1, 0)
-        ez = GVector(0, 0, 1)
-
-        if surface_geometry.axes_parallel(plane.Surf.Axis, ex, self.tolerances.pln_angle):
-            add_plane = True
-            for i, p in enumerate(self["PX"]):
-                if is_same_plane(
-                    plane.Surf,
-                    p.Surf,
-                    tolerances=self.tolerances,
-                    fuzzy=(fuzzy, p.bVar.__int__()),
-                    stdtol=plane.Surf.real,
-                ):
-                    add_plane = False
-                    bVar = p.bVar
-                    plane.bVar = bVar
-                    self.__last_obj__ = ("PX", i)
-                    break
-            if add_plane:
-                self.surfaceNumber += 1
-                plane.bVar = BoolVariable(self.surfaceNumber + self.IndexOffset)
-                self.__last_obj__ = ("PX", len(self["PX"]))
-                self["PX"].append(plane)
-                self.__surfIndex__["PX"].append(plane.bVar)
-
-        elif surface_geometry.axes_parallel(plane.Surf.Axis, ey, self.tolerances.pln_angle):
-            add_plane = True
-            for i, p in enumerate(self["PY"]):
-                if is_same_plane(
-                    plane.Surf,
-                    p.Surf,
-                    tolerances=self.tolerances,
-                    fuzzy=(fuzzy, p.bVar.__int__()),
-                    stdtol=plane.Surf.real,
-                ):
-                    add_plane = False
-                    bVar = p.bVar
-                    plane.bVar = bVar
-                    self.__last_obj__ = ("PY", i)
-                    break
-            if add_plane:
-                self.surfaceNumber += 1
-                plane.bVar = BoolVariable(self.surfaceNumber + self.IndexOffset)
-                self.__last_obj__ = ("PY", len(self["PY"]))
-                self["PY"].append(plane)
-                self.__surfIndex__["PY"].append(plane.bVar)
-
-        elif surface_geometry.axes_parallel(plane.Surf.Axis, ez, self.tolerances.pln_angle):
-            add_plane = True
-            for i, p in enumerate(self["PZ"]):
-                if is_same_plane(
-                    plane.Surf,
-                    p.Surf,
-                    tolerances=self.tolerances,
-                    fuzzy=(fuzzy, p.bVar.__int__()),
-                    stdtol=plane.Surf.real,
-                ):
-                    add_plane = False
-                    bVar = p.bVar
-                    plane.bVar = bVar
-                    self.__last_obj__ = ("PZ", i)
-                    break
-            if add_plane:
-                self.surfaceNumber += 1
-                plane.bVar = BoolVariable(self.surfaceNumber + self.IndexOffset)
-                self.__last_obj__ = ("PZ", len(self["PZ"]))
-                self["PZ"].append(plane)
-                self.__surfIndex__["PZ"].append(plane.bVar)
-
+        if surface_geometry.axes_parallel(plane.Surf.Axis, GVector(1, 0, 0), self.tolerances.pln_angle):
+            key = "PX"
+        elif surface_geometry.axes_parallel(plane.Surf.Axis, GVector(0, 1, 0), self.tolerances.pln_angle):
+            key = "PY"
+        elif surface_geometry.axes_parallel(plane.Surf.Axis, GVector(0, 0, 1), self.tolerances.pln_angle):
+            key = "PZ"
         else:
-            add_plane = True
-            for i, p in enumerate(self["P"]):
-                if is_same_plane(
-                    plane.Surf,
-                    p.Surf,
-                    tolerances=self.tolerances,
-                    fuzzy=(fuzzy, p.bVar.__int__()),
-                    stdtol=plane.Surf.real,
-                ):
-                    add_plane = False
-                    bVar = p.bVar
-                    plane.bVar = bVar
-                    self.__last_obj__ = ("P", i)
-                    break
-            if add_plane:
-                self.surfaceNumber += 1
-                plane.bVar = BoolVariable(self.surfaceNumber + self.IndexOffset)
-                self.__last_obj__ = ("P", len(self["P"]))
-                self["P"].append(plane)
-                self.__surfIndex__["P"].append(plane.bVar)
+            key = "P"
 
-        if add_plane:
-            return plane.bVar, False
-        else:
-            return bVar, True
+        # A plane is either a face of the solid (`real`) or an auxiliary plane GEOUNED builds itself (the additional
+        # plane of a RoundCorner, computed from points of the cylinder, so it lands a few microns off the real plane
+        # it stands for). An auxiliary plane may merge with a stored plane within the wide add_pln_* tolerance, but a
+        # real plane must never be replaced by an auxiliary one (that leaves gaps -> lost particles). So the wide
+        # tolerance applies whenever either plane is auxiliary, a stored real plane is preferred over a stored
+        # auxiliary one, and when a real plane matches a stored auxiliary plane, the stored one takes the real
+        # plane's geometry (keeping its number and the sense of its axis, which earlier references were signed
+        # against). This makes the result independent of the order the planes are registered in.
+        stored = list(enumerate(self[key]))
+        for i, p in [s for s in stored if s[1].Surf.real] + [s for s in stored if not s[1].Surf.real]:
+            if not is_same_plane(
+                plane.Surf,
+                p.Surf,
+                tolerances=self.tolerances,
+                fuzzy=(fuzzy, p.bVar.__int__()),
+                stdtol=plane.Surf.real and p.Surf.real,
+            ):
+                continue
+            if plane.Surf.real and not p.Surf.real:
+                axis = -plane.Surf.Axis if opposite_sense(plane.Surf.Axis, p.Surf.Axis) else plane.Surf.Axis
+                p.Surf.Position = plane.Surf.Position
+                p.Surf.Axis = axis
+                p.Surf.real = True
+                p.shape = None
+            plane.bVar = p.bVar
+            self.__last_obj__ = (key, i)
+            return p.bVar, True
+
+        self.surfaceNumber += 1
+        plane.bVar = BoolVariable(self.surfaceNumber + self.IndexOffset)
+        self.__last_obj__ = (key, len(self[key]))
+        self[key].append(plane)
+        self.__surfIndex__[key].append(plane.bVar)
+        return plane.bVar, False
 
     def add_cylinder(self, cyl, fuzzy=False):
         addCyl = True

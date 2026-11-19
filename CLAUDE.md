@@ -327,6 +327,83 @@ instruction).
 
 ### GEOUNED (`CadToCsg`, the forward STEP -> CSG pipeline)
 
+- **Surface registry: an auxiliary plane may merge into a real one, never
+  the reverse -- now independent of registration order, 2026-11-20.**
+  User-reported confusion on `Test RoundCorners/myrun.py` (real model
+  `4 - enclosure/example_model_grouped_materials_enclosure.stp`): the fuzzy
+  log printed a plane tolerance of `1e-2` while the script sets
+  `pln_distance=1e-4`, and planes 13/75 (`PZ -735.24000`/`PZ -735.23996`)
+  stayed distinct. Neither was a bug: (1) the `1e-2` is
+  `Tolerances.add_pln_distance`, applied when the plane being registered is
+  an AUXILIARY plane (`PlaneParams.real=False`, built by GEOUNED itself:
+  `get_additional_corner_plane`'s RoundCorner plane through a cylinder
+  chord, and its axis-flipped copy in `build_roundC_params`) -- introduced
+  by the user, commit `3ce907a` (2025-02-22): such a plane lands a few
+  microns off the real plane it stands for (0.0055 mm on this model) and
+  keeping both would leave a sliver gap; (2) the written MCNP is in cm but
+  every tolerance is in mm, and 13/75 are 4e-4 mm apart (4x
+  `pln_distance`). `Tolerances`' own docstring wrongly said "cm" -- fixed,
+  and `add_pln_distance`/`add_pln_angle` documented.
+  **The real gap, per direct user design**: `SurfacesDict.add_plane` chose
+  the tolerance from the NEW plane's `real` flag only, so an auxiliary plane
+  arriving after its real plane merged (wide tolerance), but a real plane
+  arriving after an auxiliary one did not (strict tolerance) -- and must
+  not simply merge into it either, since that would write the auxiliary
+  geometry in place of the real face (lost particles). Now: the wide
+  tolerance applies whenever EITHER plane is auxiliary; stored real planes
+  are tried before stored auxiliary ones; and when a real plane matches a
+  stored auxiliary plane, the stored entry takes the real plane's geometry,
+  keeping its number and the sense of its own axis (earlier references
+  were signed against it, `MetaSurfacesDict.add_plane`'s `opposite_sense`).
+  The 4 identical PX/PY/PZ/P branches were folded into one loop.
+  **Verified**: new `tests/geo/test_registry_auxiliary_planes.py` (both
+  orders, both axis senses, strict tolerance kept for two real planes) --
+  the 2 "auxiliary first" cases fail on the old code; ocp 276/occ 281
+  passed. Inert on all real data available: `test_models` corpus 172/184
+  convert (the usual 12 failures), written `model.mcnp` byte-identical to
+  commit `d46cfd6` for all 171 comparable files, full d1suned 235 tallies
+  identical to that baseline (94.5% within 2 sigma, same 2 beyond 3 sigma
+  `modelcell_cut1_1`/`shed_solid`, 0 lost particles); the user's own model
+  also writes byte-identical output (there the real plane always comes
+  first). **Still open, not changed**: the PX/PY/PZ/P bucket is chosen with
+  `pln_angle`, so an auxiliary plane tilted between 1e-4 and 1e-2 rad from
+  an axis lands in `P` and is never compared with a real `PZ` plane.
+
+- **Composite-tool construction and split fallbacks mutated shared
+  sub-shapes in place, fixed 2026-11-19, commit `d46cfd6` -- root cause of
+  `working_solids/unsplit.stp` (a kinked double-walled pipe, now also
+  `test_models/Cans/unsplit.stp`) being cut at only one junction.** The user
+  rejected a first "numerical precision" explanation (and the workaround
+  built on it, dropped) and asked why the post-split fragment failed while
+  a STEP-round-tripped copy split fine. Real cause: pieces of one BOPAlgo
+  split share their cut-face edges/vertices in memory. `Gmake_sewn_can`
+  (any `Gmake_sewn_*`) reuses the solid's real edges as seams and its
+  pcurve attachment/`SameParameter`/sewing inflated those shared edges'
+  tolerance IN PLACE (1e-6 -> 7.21 mm, on a 1604 mm^3 sibling); the
+  fragment inherited them, and `Gsolid_set_tolerance(solid,
+  Gsolid_max_tolerance(solid))` broadcast 7.21 mm to all its sub-shapes
+  (tube wall 2.2 mm), so no candidate could split it. A STEP round-trip
+  only "fixed" it because tolerances are recomputed. **Fix**: a
+  `_detach_input_edges` decorator on every `Gmake_sewn_*`
+  (`geo/{occ,ocp}/sewn_composite.py`) copies the input edges once
+  (`BRepBuilderAPI_Copy` of one compound, so shared vertices stay shared;
+  `ModifiedShape` maps each original to its copy) before building the
+  tool; `generic_split` recurses on `part.copy()` and stores
+  `fallback_solids` as copies (they share sub-shapes with `solid`, against
+  which later candidates are still tried). `Barrel_bottom` (diagnostic
+  path) lost 56835 mm^3 through a contaminated fallback plus an unguarded
+  fuse: `merge_sliver_pieces` now only accepts a fused result whose volume
+  matches its parts within `MAX_REPAIR_VOLUME_REL_CHANGE`, and
+  `_raw_bop_split` checks volume conservation for >=2-piece results too.
+  Separately, `get_can_surfaces` no longer accepts an adjacent same-radius,
+  same-orientation cylinder whose axis crosses the seed's at a point (a
+  kink, not a continuation of the Can). **Verified**: `unsplit.stp` -> 4
+  pieces on both engines; ocp 276/occ 276 passed; full corpus d1suned 234
+  tallies, 94.4% within 2 sigma, 0 lost particles, 158 tallies identical
+  to the 2026-11-07 baseline and 5 changed, all within 2 sigma. Not
+  addressed: `Gsolid_set_tolerance`'s max-broadcast design itself, and
+  `BOPAlgo_Splitter` running in (default) destructive mode.
+
 - **`cell_definition_functions.py::one_degenerated_torus_plane`'s own
   axis-flip test was wrong, fixed 2026-11-08 -- root cause of
   `Torus/vv_T25.stp`/`vv_T13.stp` (simple, irreducible single-solid

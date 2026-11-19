@@ -280,8 +280,14 @@ class Tolerances(GeoTolerances):
         value (float, optional): Tolerance in single value comparison. Defaults to 1.0e-6. Not read by the code at the
             moment (see relativePrecision); kept for the same reason.
         angle (float, optional): General Angle Tolerance. Defaults to 1.0e-4.
-        pln_distance (float, optional): distance between planes equal planes if distance between parallel planes < 1e-4 cm. Defaults to 1.0e-4.
+        pln_distance (float, optional): two parallel planes are the same surface if their distance is below this value,
+            in mm (GEOUNED's internal unit, i.e. the STEP model's units -- not the cm of the written MCNP/OpenMC file).
+            Defaults to 1.0e-4.
         pln_angle (float, optional): angle between axis. 1e-4 : planes separate each other 0.1mm each 1m. Defaults to 1.0e-4.
+        add_pln_distance (float, optional): same as pln_distance (mm), but used instead of it when the plane being
+            registered is an auxiliary plane built by GEOUNED (PlaneParams.real is False: the additional plane of a
+            RoundCorner), not a face of the solid. Defaults to 1.0e-2.
+        add_pln_angle (float, optional): same as pln_angle, for the same auxiliary planes. Defaults to 1.0e-2.
         cyl_distance (float, optional): distance between radius/center. Defaults to 1.0e-4.
         cyl_angle (float, optional): angle between axis. Defaults to 1.0e-4.
         sph_distance (float, optional): distance between radius/center. Defaults to 1.0e-4.
