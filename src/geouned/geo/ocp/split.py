@@ -84,28 +84,47 @@ def _raw_bop_split(base_native, tool_native, split_tolerance, tolerances) -> tup
     their own surface genuinely does not pass through the fragment at
     all (an exterior face whose own plane only touches the fragment at
     its own boundary) -- that is not a failure to retry, it is the
-    right answer. The 3 real failures above are each distinguishable
+    right answer. The real failures above are each distinguishable
     from that correct "no-op" outcome cheaply, with no reconstruction:
     `splitter.HasErrors()` was `True` (a hard kernel error, not just
     "0 pieces"); or BOP returned exactly 1 piece that was itself
     BRepCheck-invalid; or BOP returned exactly 1 piece whose volume did
     not match `base_native`'s own (a silently-dropped second fragment).
     A genuine no-op always comes back as exactly 1 *valid* piece whose
-    volume *is* `base_native`'s own, so only these 3 anomalous
-    signatures ever trigger the retry below."""
+    volume *is* `base_native`'s own, so only these signatures used to
+    trigger the retry below.
+
+    A 4th signature, added 2026-11-19 (found on `GEOUNED_workshop`'s
+    own enclosure course model, a cutting Can built from the tangent
+    plane between two same-radius, axis-crossing cylinders): BOP can
+    also return >= 2 pieces that are each individually `BRepCheck`-
+    valid, yet whose volumes don't sum back to `base_native`'s own --
+    confirmed live, one of the returned pieces carried a genuine
+    NEGATIVE volume despite passing `BRepCheck_Analyzer`, with the
+    other kept pieces summing to under 1% of the real base volume (the
+    rest of the material silently vanished). The old code never checked
+    this for the `len(raw_solids) >= 2` case at all -- only the
+    single-piece branch compared against `base_volume`. Re-running the
+    identical cut against a `Gheal_topology`-healed copy of the exact
+    same base (same mechanism already used for the other 3 signatures)
+    resolved it cleanly: 2 real pieces whose volumes sum to the base's
+    own volume to within ~1e-5 relative."""
     splitter = _run_splitter(base_native, tool_native, split_tolerance)
     raw_solids = _exploded_solids(splitter.Shape())
     base_volume = abs(_volume_props(base_native).Mass())
 
     anomalous = splitter.HasErrors()
     if not anomalous:
-        if len(raw_solids) != 1:
-            anomalous = len(raw_solids) == 0
-        else:
+        if len(raw_solids) == 0:
+            anomalous = True
+        elif len(raw_solids) == 1:
             single_volume = abs(_volume_props(raw_solids[0]).Mass())
             anomalous = not BRepCheck_Analyzer(raw_solids[0]).IsValid() or not volume_within(
                 single_volume, base_volume, tolerances.volume_tolerance
             )
+        else:
+            pieces_volume = sum(abs(_volume_props(s).Mass()) for s in raw_solids)
+            anomalous = not volume_within(pieces_volume, base_volume, tolerances.volume_tolerance)
 
     retried_after_heal = False
     if anomalous:

@@ -633,7 +633,9 @@ def generic_split(solid, options, tolerances, loop=0, healed=False):
                 # below never finds anything better), but don't treat it
                 # as a win: trying the next candidate instead.
                 if fallback_solids is None:
-                    fallback_solids = comsolid_solids
+                    # Copied: these pieces share sub-shapes with `solid`, and
+                    # every later candidate is still tried against `solid`.
+                    fallback_solids = [p.copy() for p in comsolid_solids]
                 comsolid_solids = [solid]
                 continue
 
@@ -759,7 +761,11 @@ def generic_split(solid, options, tolerances, loop=0, healed=False):
     if new_split:
         components = []
         for part in comsolid_solids:
-            subcomp = generic_split(part, options, tolerances, loop + 1)
+            # Pieces from one split share their cut face's edges/vertices in
+            # memory; anything that mutates them in place while one piece is
+            # decomposed (BOPAlgo's destructive mode, ShapeFix, tolerance
+            # resets) would otherwise leak into its siblings.
+            subcomp = generic_split(part.copy(), options, tolerances, loop + 1)
             components.extend(subcomp)
     else:
         # NOTE: an earlier version of this branch unconditionally re-ran

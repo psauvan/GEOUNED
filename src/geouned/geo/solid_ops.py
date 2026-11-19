@@ -22,10 +22,12 @@ from .constants import (
     DEFAULT_FIX_TOLERANCE,
     DEGENERATE_SOLID_VOL_AREA_RATIO,
     FUSE_REFINE_REL_TOL,
+    MAX_REPAIR_VOLUME_REL_CHANGE,
     NUMERIC_DOUBLE_TOL,
     NUMERIC_TOL,
     SLIVER_SOLID_VOL_AREA_RATIO,
 )
+from .volume_utils import volume_within
 
 
 class GCompound:
@@ -385,8 +387,17 @@ def merge_sliver_pieces(pieces, tolerances):
     result = []
     for idx, candidate in enumerate(non_slivers):
         if idx in groups:
-            fused = Gfuse_solids([candidate] + groups[idx], tolerances)
-            result.append(fused if fused is not None else candidate)
+            parts = [candidate] + groups[idx]
+            fused = Gfuse_solids(parts, tolerances)
+            # A fuse can come back BRepCheck-valid yet hold a fraction of
+            # the material (Barrel_bottom.stp: 786 million mm^3 in, 51186
+            # out, from parts carrying inflated edge tolerances) -- keep
+            # the parts unmerged rather than accept that.
+            parts_volume = sum(abs(p.Volume) for p in parts)
+            if fused is not None and volume_within(abs(fused.Volume), parts_volume, MAX_REPAIR_VOLUME_REL_CHANGE):
+                result.append(fused)
+            else:
+                result.extend(parts)
         else:
             result.append(candidate)
     result.extend(unmatched)

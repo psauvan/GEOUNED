@@ -170,16 +170,47 @@ def get_can_surfaces(cylinder, solidFaces, *, tolerances):
                 # is_parallel-gated condition was unreachable dead code for
                 # this scenario, falling through to the generic
                 # commonEdge/region_sign path below instead.
-                result = commonEdge(cylinder_shell, s, outer1_only=True, outer2_only=False)
-                edges = result[0] if is_shell else result
-                if edges is not None:
-                    if planar_edges(edges, tolerances=tolerances):
-                        # adjacent cylinder has same radius (parallel or,
-                        # for a broken-cylinder kink, at an angle).
-                        # build_can_params's r is None branch never reads omit -- True
-                        # here only keeps this a 3-tuple like every other entry.
-                        surfaces.append((s, None, True))
-                        continue
+                #
+                # But a same-radius, same-orientation adjacent cylinder
+                # whose axis CROSSES cylinder's own axis at a single point
+                # is a different, degenerate signature -- not a real kink
+                # continuation (2 straight tube segments of one continuous
+                # wall, sharing one physical boundary circle, which is why
+                # they always carry the SAME Orientation -- both outer wall
+                # or both inner bore), but 2 geometrically unrelated
+                # same-radius cylinders that merely happen to be tangent at
+                # one point. Confirmed live, 2026-11-19, on a cooling-coil
+                # solid (GEOUNED_workshop's own enclosure course model):
+                # accepting this pairing here built a Can whose own "broken
+                # cylinder" closing surface did not correspond to any real
+                # boundary, so BOPAlgo_Splitter could never split the solid
+                # with it -- that pair is Orientation="Reversed" on both
+                # sides, confirming the signature. A differing Orientation
+                # is excluded from this degenerate test entirely (treated
+                # like the ordinary parallel/kink case below) since two
+                # faces of one continuous tube wall never disagree on
+                # Orientation, so a crossing-axis pair that DOES disagree
+                # cannot be this same degeneracy. Excluded here so this
+                # pairing falls through to the generic commonEdge/
+                # same_curve/region_sign closing-surface logic below
+                # instead, the same path a torus-type neighbor or a
+                # different-radius cylinder already takes.
+                axis1 = GLine.from_values(cylinder.Surface.Center, cylinder.Surface.Axis)
+                axis2 = GLine.from_values(s.Surface.Center, s.Surface.Axis)
+                same_orientation = s.Orientation == cylinder.Orientation
+                if not same_orientation or axis1.intersect_line(axis2) is None:
+                    result = commonEdge(cylinder_shell, s, outer1_only=True, outer2_only=False)
+                    edges = result[0] if is_shell else result
+                    if edges is not None:
+                        if planar_edges(edges, tolerances=tolerances):
+                            # adjacent cylinder has same radius (parallel or,
+                            # for a broken-cylinder kink, at an angle).
+                            # build_can_params's r is None branch never reads omit -- True
+                            # here only keeps this a 3-tuple like every other entry.
+                            surfaces.append((s, None, True))
+                            continue
+                else:
+                    return None, None        
         elif type(s.Surface) is GTorus:
             return None, None
 

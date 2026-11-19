@@ -85,10 +85,12 @@ the full rationale.
 
 from __future__ import annotations
 
+import functools
 import math
 
-from OCC.Core.BRep import BRep_Tool
+from OCC.Core.BRep import BRep_Builder, BRep_Tool
 from OCC.Core.BRepBuilderAPI import (
+    BRepBuilderAPI_Copy,
     BRepBuilderAPI_MakeEdge,
     BRepBuilderAPI_MakeFace,
     BRepBuilderAPI_MakeWire,
@@ -98,7 +100,7 @@ from OCC.Core.gp import gp_Ax2, gp_Ax3, gp_Dir, gp_Pln
 from OCC.Core.ShapeAnalysis import ShapeAnalysis_Surface
 from OCC.Core.TopAbs import TopAbs_EDGE, TopAbs_VERTEX
 from OCC.Core.TopExp import TopExp_Explorer
-from OCC.Core.TopoDS import topods
+from OCC.Core.TopoDS import TopoDS_Compound, topods
 
 from ..constants import NUMERIC_TOL, UV_PROJECTION_TOL
 from ..vector_geometry import GVector, arbitrary_perpendicular
@@ -107,6 +109,60 @@ from .primitives import Gmake_shell
 from .repair import _order_wire_edges
 from .spline_quadrics import _substitute_face_surface
 from .topology import GCone, GCylinder, GEdge, GFace, GPlane, GShell, GSphere
+
+
+def _detach_input_edges(func):
+    """Run `func` on topological copies of every real `GEdge` passed to it
+    (geometry shared, TShapes new), never on the solid's own edges. See
+    geo/ocp/sewn_composite.py::_detach_input_edges for the full story:
+    building a tool face around a real edge updates that edge's TEdge in
+    place (tolerance, curve representations), which leaks into the solid
+    being decomposed and into every sibling fragment sharing that edge.
+    All edges are copied together as one compound so shared vertices, and
+    a real edge passed twice, stay shared in the copy."""
+
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        originals = []
+
+        def collect(obj):
+            if isinstance(obj, GEdge):
+                originals.append(obj)
+            elif isinstance(obj, (list, tuple)):
+                for item in obj:
+                    collect(item)
+
+        for arg in args:
+            collect(arg)
+        for arg in kwargs.values():
+            collect(arg)
+        if not originals:
+            return func(*args, **kwargs)
+
+        compound = TopoDS_Compound()
+        builder = BRep_Builder()
+        builder.MakeCompound(compound)
+        for edge in originals:
+            builder.Add(compound, edge.__native__)
+        copier = BRepBuilderAPI_Copy(compound, False)
+        copies = {}
+        for edge in originals:
+            native = topods.Edge(copier.ModifiedShape(edge.__native__))
+            native.Orientation(edge.__native__.Orientation())
+            copies[id(edge)] = GEdge(native)
+
+        def replace(obj):
+            if isinstance(obj, GEdge):
+                return copies[id(obj)]
+            if isinstance(obj, list):
+                return [replace(item) for item in obj]
+            if isinstance(obj, tuple):
+                return tuple(replace(item) for item in obj)
+            return obj
+
+        return func(*[replace(arg) for arg in args], **{key: replace(arg) for key, arg in kwargs.items()})
+
+    return wrapper
 
 
 def _extended_edge_on_curve(junction_edge: GEdge, span: float) -> GEdge:
@@ -164,6 +220,7 @@ def _oversized_plane_face(plane: GPlane, shared_edge: GEdge, span: float, materi
     return GFace(native_face)
 
 
+@_detach_input_edges
 def Gmake_sewn_plane_pair(
     plane1: GPlane,
     material_hint_1: GVector,
@@ -246,6 +303,7 @@ def _oversized_plane_face_two_edges(plane: GPlane, edge_prev: GEdge, edge_next: 
     return GFace(native_face)
 
 
+@_detach_input_edges
 def Gmake_sewn_multiplane_chain(
     planes: list[GPlane],
     material_hints: list[GVector],
@@ -451,6 +509,7 @@ def _oversized_cylinder_face(
     return GFace(native_face)
 
 
+@_detach_input_edges
 def Gmake_sewn_round_corner_cylinder(
     plane1: GPlane,
     material_hint_1: GVector,
@@ -481,6 +540,7 @@ def Gmake_sewn_round_corner_cylinder(
     return Gmake_shell([face1, cyl_face, face2])
 
 
+@_detach_input_edges
 def Gmake_sewn_multi_round_corner(
     cylinders: "list[tuple[GCylinder, GEdge, GEdge, GVector]]",
     shared_planes: "list[tuple[GPlane, GEdge, GEdge]]",
@@ -613,6 +673,7 @@ def _cone_native_v(cone_surface, point: GVector) -> float:
     return uv.Y()
 
 
+@_detach_input_edges
 def Gmake_sewn_tcone(
     cone: GCone,
     edges1: list[GEdge],
@@ -925,6 +986,7 @@ def _cap_face(native_surface, face_edges: list[GEdge]) -> "GFace | None":
     return _sign_corrected_face(native_surface, wire)
 
 
+@_detach_input_edges
 def Gmake_sewn_can(
     cylinder: GCylinder,
     edges1: list[GEdge],
