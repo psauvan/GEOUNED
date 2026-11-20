@@ -213,10 +213,7 @@ def remove_tools_from_raw_solids(raw_solids, base_native, tool_native, tolerance
     base_volume = _volume_props(base_native).Mass()
     in_volume = base_volume + tool_volume
     out_volume = sum(_volume_props(x).Mass() for x in raw_solids)
-    if (
-        abs(out_volume - in_volume) < tolerances.volume_tolerance * in_volume
-        and abs(tool_volume) > PRE_REPAIR_MIN_VOLUME
-    ):
+    if abs(out_volume - in_volume) < tolerances.volume_tolerance * in_volume and abs(tool_volume) > PRE_REPAIR_MIN_VOLUME:
         base_components = []
         tool_CM = _volume_props(tool_native).CentreOfMass()
         for s in raw_solids:

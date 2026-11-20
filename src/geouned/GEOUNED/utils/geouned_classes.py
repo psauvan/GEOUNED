@@ -506,7 +506,6 @@ class GeounedSurface:
             return
 
 
-
 class MetaSurfIndex:
     def __init__(self, index, surfaces):
         self.index = index
@@ -1344,7 +1343,7 @@ class MetaSurfacesDict(dict):
 
         pid, exist = self.primitive_surfaces.add_plane(cc.Surf.Plane, True)
         if exist:
-            p = self.get_primitive_surface(pid) 
+            p = self.get_primitive_surface(pid)
             if opposite_sense(cc.Surf.Plane.Surf.Axis, p.Surf.Axis):
                 pid = -pid
         p_region = BoolSurface(0, pid)
@@ -1365,28 +1364,27 @@ class MetaSurfacesDict(dict):
                 axis = cylcones[0].Surf.Cylinder.Surf.Axis
             else:
                 axis = cylcones[0].Surf.Cone.Surf.Axis
-                
-            additional_planes = [cc.Surf.Plane for cc in cylcones]      
+
+            additional_planes = [cc.Surf.Plane for cc in cylcones]
             convex, orientation = surface_geometry.convex_planes(additional_planes, axis, reversedCC.closed_set)
 
             if not convex:
                 print("So far geouned handle only convex joined reversed cilinder/cone.")
-                raise RuntimeError("So far geouned handle only convex joined reversed cilinder/cone.")               
+                raise RuntimeError("So far geouned handle only convex joined reversed cilinder/cone.")
             if orientation == "Forward":
                 surf_components = []
-#                for cc in cylcones:
-#                    s_region, p_region, comp = self._reversedCC_component(cc)
-#                    components.update(comp)
-#                    plane_region = BoolSurface.add(plane_region, p_region)
-#                    surf_components.append(s_region)
+                #                for cc in cylcones:
+                #                    s_region, p_region, comp = self._reversedCC_component(cc)
+                #                    components.update(comp)
+                #                    plane_region = BoolSurface.add(plane_region, p_region)
+                #                    surf_components.append(s_region)
 
-#                surf_region = None
-#                for s_region in surf_components:
-#                    surf_region = BoolSurface.mult(surf_region, s_region + (-plane_region))
+                #                surf_region = None
+                #                for s_region in surf_components:
+                #                    surf_region = BoolSurface.mult(surf_region, s_region + (-plane_region))
 
-#                surf_region.region.simplify(None)
-#                reversedCC_region = plane_region * surf_region
- 
+                #                surf_region.region.simplify(None)
+                #                reversedCC_region = plane_region * surf_region
 
                 for cc in cylcones:
                     s_region, p_region, comp = self._reversedCC_component(cc)
@@ -1399,7 +1397,7 @@ class MetaSurfacesDict(dict):
                     components.update(comp)
                     add_plane_region = BoolSurface.add(add_plane_region, p_region)
                     cylkne_region = BoolSurface.mult(cylkne_region, s_region)
-   
+
         # A MultiPlane can make the irreducible solid non-convex -- exactly
         # the configuration where the RevCC's own additional plane, correct
         # only locally near its own cylinder/cone, must not act as an
@@ -1422,7 +1420,7 @@ class MetaSurfacesDict(dict):
                 components[abs(pid)] = mpp
                 multiplane_region = BoolSurface.mult(multiplane_region, -BoolSurface(0, pid))
             multiplane_set_region = BoolSurface.add(multiplane_set_region, multiplane_region)
-        
+
         plane_region = BoolSurface.add(add_plane_region, multiplane_set_region)
         plane_region.region.simplify()
         reversedCC_region = plane_region * cylkne_region
@@ -1580,12 +1578,7 @@ class SurfacesDict(dict):
         # list, as before.
         near = self._plane_key(plane.Surf.Axis, self.tolerances.add_pln_angle)
         keys = [key] + [k for k in dict.fromkeys((near, "P")) if k != key]
-        stored = [
-            (k, i, p)
-            for k in keys
-            for i, p in enumerate(self[k])
-            if k == key or not (plane.Surf.real and p.Surf.real)
-        ]
+        stored = [(k, i, p) for k in keys for i, p in enumerate(self[k]) if k == key or not (plane.Surf.real and p.Surf.real)]
         for k, i, p in [s for s in stored if s[2].Surf.real] + [s for s in stored if not s[2].Surf.real]:
             if not is_same_plane(
                 plane.Surf,

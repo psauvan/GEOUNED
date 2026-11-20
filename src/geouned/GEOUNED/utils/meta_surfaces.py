@@ -210,7 +210,7 @@ def get_can_surfaces(cylinder, solidFaces, *, tolerances):
                             surfaces.append((s, None, True))
                             continue
                 else:
-                    return None, None        
+                    return None, None
         elif type(s.Surface) is GTorus:
             return None, None
 
@@ -417,7 +417,7 @@ def _edge_point_distance(edge, point, direction):
     StdFail_NotDone when none exists there -- confirmed live, 2026-10-30,
     Misc/PiezaDavid.stp, for a point whose true orthogonal foot falls
     beyond one of edge's own ends."""
-    
+
     try:
         closest = edge.value_at(edge.parameter(point))
     except Exception:
@@ -432,7 +432,8 @@ def _edge_point_distance(edge, point, direction):
         return -vec.length
     else:
         return vec.length
-    
+
+
 def _farthest_plane_point_from_edge(plane_face, edge, direction):
     """Among the real vertices of plane_face's own OuterWire boundary
     (not plane_face.ParameterRange's own corners -- plane_face's real

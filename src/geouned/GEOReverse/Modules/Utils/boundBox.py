@@ -949,19 +949,19 @@ def torus_to_planes(torus, pos):
         return (external_planes, central_planes)
     else:
         outer = degenerated > 0
-        if minorA > minorR :
+        if minorA > minorR:
             if outer:
-                h = minorR 
-            else:    
-                df = math.sqrt(minorA*minorA-minorR*minorR)
-                h2 = minorA**2 - df**2 - majorRadius**2 *(1-(df/minorA)**2)
-                h = math.sqrt(h2) 
+                h = minorR
+            else:
+                df = math.sqrt(minorA * minorA - minorR * minorR)
+                h2 = minorA**2 - df**2 - majorRadius**2 * (1 - (df / minorA) ** 2)
+                h = math.sqrt(h2)
         else:
             if outer:
                 h = minorR
-            else:    
-                df = math.sqrt(minorR*minorR-minorA*minorA)
-                h2 = (minorR**2 - majorRadius**2 - df**2)/(1-(df/minorR)**2) 
+            else:
+                df = math.sqrt(minorR * minorR - minorA * minorA)
+                h2 = (minorR**2 - majorRadius**2 - df**2) / (1 - (df / minorR) ** 2)
                 h = math.sqrt(h2)
 
         if pos is None:
@@ -980,7 +980,7 @@ def torus_to_planes(torus, pos):
             if outer:
                 dist = majorRadius + minorA
             else:
-                dist = minorA - majorRadius    
+                dist = minorA - majorRadius
 
         if abs(abs(axis.dot(x)) - 1) < 1e-5:
             r1 = center + x * h
@@ -1003,7 +1003,7 @@ def torus_to_planes(torus, pos):
             r4 = center - y * dist
             r5 = center + z * h
             r6 = center - z * h
- 
+
         p1 = GPlane.from_values(r1, -x)
         p2 = GPlane.from_values(r2, x)
         p3 = GPlane.from_values(r3, -y)

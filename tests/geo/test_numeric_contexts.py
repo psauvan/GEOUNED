@@ -145,7 +145,9 @@ def test_plane_is_written_axis_aligned_exactly_when_it_is_the_same_plane(toleran
 
     tol = Tolerances(pln_angle=tolerance)
     aligned = SimpleNamespace(Axis=X, Position=GVector(5, 0, 0), pointDef=False, real=True)
-    tilted = SimpleNamespace(Axis=GVector(math.cos(TILT), 0.0, math.sin(TILT)), Position=GVector(5, 0, 0), pointDef=False, real=True)
+    tilted = SimpleNamespace(
+        Axis=GVector(math.cos(TILT), 0.0, math.sin(TILT)), Position=GVector(5, 0, 0), pointDef=False, real=True
+    )
     assert is_same_plane(aligned, tilted, tolerances=tol) is same
     assert ("PX" in _write("Plane", tilted, tol)) is same
 
@@ -189,7 +191,9 @@ def test_cone_apex_plane_uses_the_cone_tolerance_and_gen_torus_the_torus_one():
     assert cone_apex_plane(cone(_tilted(TILT)), Tolerances(kne_angle=1.0e-4)) is None  # snapped: no apex plane needed
     assert cone_apex_plane(cone(_tilted(TILT)), Tolerances(kne_angle=1.0e-5)) is not None
 
-    torus = lambda axis: SimpleNamespace(Surface=SimpleNamespace(Axis=axis, Center=GVector(0, 0, 0), MajorRadius=20.0, MinorRadius=3.0, a_sign=1))
+    torus = lambda axis: SimpleNamespace(
+        Surface=SimpleNamespace(Axis=axis, Center=GVector(0, 0, 0), MajorRadius=20.0, MinorRadius=3.0, a_sign=1)
+    )
     assert gen_torus(torus(_tilted(TILT)), Tolerances(tor_angle=1.0e-4)) is not None  # snapped to TZ, keeps the torus
     assert gen_torus(torus(_tilted(TILT)), Tolerances(tor_angle=1.0e-5)) is None
 

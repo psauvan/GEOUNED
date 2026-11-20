@@ -195,7 +195,10 @@ class DecomposeCache:
                                     "decompose cache: failed to read %s (%s: %s) -- treating the "
                                     "'%s' namespace as uncached; every solid in it will be "
                                     "(re)decomposed this run",
-                                    bin_path, type(e).__name__, e, namespace,
+                                    bin_path,
+                                    type(e).__name__,
+                                    e,
+                                    namespace,
                                 )
                                 self._manifest[namespace] = {}
                 else:
@@ -209,7 +212,9 @@ class DecomposeCache:
                 logger.warning(
                     "decompose cache: failed to read %s (%s: %s) -- ignoring the cached result "
                     "entirely, every solid will be (re)decomposed this run",
-                    manifest_path, type(e).__name__, e,
+                    manifest_path,
+                    type(e).__name__,
+                    e,
                 )
         else:
             logger.info("decompose cache: no cached result found under %s", self.cache_dir)
@@ -232,7 +237,9 @@ class DecomposeCache:
                 logger.warning(
                     "decompose cache: failed to read %s (%s: %s) -- ignoring the interrupted "
                     "previous run's tmp/ staging entirely",
-                    tmp_manifest_path, type(e).__name__, e,
+                    tmp_manifest_path,
+                    type(e).__name__,
+                    e,
                 )
 
     def lookup(self, namespace: str, label: str) -> "list[GSolid] | None":
@@ -261,9 +268,11 @@ class DecomposeCache:
                     if STRICT_EXCEPTIONS & STRICT_LEVEL_REPAIR:
                         raise
                     logger.warning(
-                        "decompose cache: failed to read tmp staging %s (%s: %s) for %r -- "
-                        "redecomposing it instead",
-                        piece_file, type(e).__name__, e, label,
+                        "decompose cache: failed to read tmp staging %s (%s: %s) for %r -- " "redecomposing it instead",
+                        piece_file,
+                        type(e).__name__,
+                        e,
+                        label,
                     )
 
         entry = self._manifest.get(namespace, {}).get(label)
@@ -319,7 +328,9 @@ class DecomposeCache:
                 "decompose cache: failed to stage %r to tmp/ (%s: %s) -- this run itself is "
                 "unaffected, but this solid won't be recoverable from tmp/ if the run is "
                 "interrupted before it finishes",
-                label, type(e).__name__, e,
+                label,
+                type(e).__name__,
+                e,
             )
             if piece_file.exists():
                 piece_file.unlink()
@@ -391,7 +402,9 @@ class DecomposeCache:
                     "itself is unaffected. Falling back to whatever was cached before (if "
                     "anything); keeping tmp/ staging so a future run can still recover this run's "
                     "own progress",
-                    target, type(e).__name__, e,
+                    target,
+                    type(e).__name__,
+                    e,
                 )
                 manifest[namespace] = self._manifest.get(namespace, {})
 
@@ -405,7 +418,9 @@ class DecomposeCache:
             logger.warning(
                 "decompose cache: failed to write %s (%s: %s) -- this run's own decomposition "
                 "result will not be cached for a future run, but this run itself is unaffected",
-                self.cache_dir / _MANIFEST_NAME, type(e).__name__, e,
+                self.cache_dir / _MANIFEST_NAME,
+                type(e).__name__,
+                e,
             )
 
         if not any_failed and self.tmp_dir.exists():

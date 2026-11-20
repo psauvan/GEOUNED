@@ -396,7 +396,9 @@ def build_roundC_params(rc_list, *, tolerances):
         for p in rc_planes:
             count = 0
             for cyl, p1, p2, _, _, _ in rc_list:
-                if surface_geometry.is_same_plane_surface(p1.Surface, p.Surface, tolerances) or surface_geometry.is_same_plane_surface(p2.Surface, p.Surface, tolerances):
+                if surface_geometry.is_same_plane_surface(
+                    p1.Surface, p.Surface, tolerances
+                ) or surface_geometry.is_same_plane_surface(p2.Surface, p.Surface, tolerances):
                     count += 1
                     if count == 2:
                         break

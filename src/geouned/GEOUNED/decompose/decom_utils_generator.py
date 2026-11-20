@@ -136,7 +136,7 @@ def line_edge_tangent_plane(face, adjacent_face, e):
     face_surf = face.Surface
     if type(face_surf) is GCylinder and type(adj_surf) is GCylinder:
         position = e.value_at(0.5 * (first + last))
-        t1,t2 = face_surf.tangent_at(*face_surf.parameter(position))
+        t1, t2 = face_surf.tangent_at(*face_surf.parameter(position))
         return GeounedSurface(("Plane", (position, t1, 1, 1)))
 
     return None
@@ -174,15 +174,15 @@ def torus_bound_planes(solidFaces, face, omitfaces, *, tolerances):
                 continue  # doesn't create plane if other face has same surface
             if type(adjacent_face.Surface) is GCylinder:
                 if not is_same_value(face.Surface.MinorRadius, adjacent_face.Surface.Radius, tolerances.cyl_distance):
-                    continue  
+                    continue
             if type(adjacent_face.Surface) is GCone:
                 p = e.Vertexes[0]
-                aperture = abs((p-adjacent_face.Surface.Apex).dot(adjacent_face.Surface.Axis))
+                aperture = abs((p - adjacent_face.Surface.Apex).dot(adjacent_face.Surface.Axis))
                 if not is_same_value(face.Surface.MinorRadius, aperture, tolerances.cyl_distance):
-                    continue  
+                    continue
 
             if type(adjacent_face.Surface) is (GSphere, GTorus):
-                continue  # doesn't create plane if other face is a torus    
+                continue  # doesn't create plane if other face is a torus
 
         plane = curved_edge_plane(face, e)
         if plane is not None:
@@ -192,7 +192,7 @@ def torus_bound_planes(solidFaces, face, omitfaces, *, tolerances):
 
 
 def cks_bound_planes(solidFaces, face, omitfaces, Edges=None, *, tolerances):
-    #face can be a cylinder/cone/sphere. Edges must by planar but not a straight line.
+    # face can be a cylinder/cone/sphere. Edges must by planar but not a straight line.
 
     if Edges is None:
         Edges = face.OuterWire.Edges
@@ -332,8 +332,8 @@ def tangent_cut_plane(face, solidFaces, *, tolerances, roundCorner=False):
 
         curve = Gclassify_curve(e)
         if roundCorner and type(adjacent_face.Surface) is GPlane:
-            continue  
-        
+            continue
+
         if type(curve) is GLine or type(adjacent_face.Surface) is GPlane:
             plane = line_edge_tangent_plane(face, adjacent_face, e)
             curved_edge = False
@@ -355,15 +355,15 @@ def tangent_cut_plane(face, solidFaces, *, tolerances, roundCorner=False):
         if cos_theta <= math.cos(tolerances.tangent_angle):
             continue  # not tangent enough -- a real corner, cut by the curved surface itself
 
-        found_plane = True    
-        if curved_edge:    
+        found_plane = True
+        if curved_edge:
             return plane
         else:
             pplane = plane
 
     if found_plane:
         return pplane
-    else:    
+    else:
         return None
 
 
@@ -403,7 +403,6 @@ def torus_tangent_cut_surface(face, solidFaces, *, tolerances):
             plane = None  # tangent, but this edge has no supported, well-defined plane
         if plane is None:
             continue
-
 
         first, last = e.ParameterRange
         pos = e.value_at(0.5 * (first + last))

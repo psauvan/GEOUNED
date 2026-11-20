@@ -163,7 +163,7 @@ def get_adjacent_cylplane(cyl, Faces, cornerPlanes=True, axial_bounds=None, *, t
 
         planes = []
         for e in cyl.OuterWire.Edges:
-            if not edge_1D(e): # good
+            if not edge_1D(e):  # good
                 continue
             result = other_face_edge(e, cyl, Faces, outer_only=True, skip_slivers=True, tolerances=tolerances)
             if result is None:
@@ -1308,7 +1308,9 @@ def most_outer_faces(cyl, faces, *, tolerances):
     remove_surf = set()
 
     for f in faces:
-        if not is_same_surface(f.Surface, face1.Surface, tolerances=tolerances) and not is_same_surface(f.Surface, face2.Surface, tolerances=tolerances):
+        if not is_same_surface(f.Surface, face1.Surface, tolerances=tolerances) and not is_same_surface(
+            f.Surface, face2.Surface, tolerances=tolerances
+        ):
             remove_surf.add(f.Index)
 
     return (face1, face2), remove_surf

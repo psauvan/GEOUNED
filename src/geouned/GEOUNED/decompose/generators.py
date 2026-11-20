@@ -76,7 +76,9 @@ def get_surfaces(solid, omitfaces, tolerances, options, meta_surface=True):
 
 def plane_generator(GUFaces, omitfaces, tolerances):
     omit_isolated_planes(GUFaces, omitfaces, tolerances=tolerances)
-    cutting_plane_face = order_plane_face(GUFaces, omitfaces, tolerances.min_area, tolerances.min_face_width, tolerances=tolerances)
+    cutting_plane_face = order_plane_face(
+        GUFaces, omitfaces, tolerances.min_area, tolerances.min_face_width, tolerances=tolerances
+    )
     for p in cutting_plane_face:
         omitfaces.add(p.Index)
         normal = p.Surface.Axis
@@ -98,7 +100,7 @@ def implicit_bound_planes(GUFaces, omitfaces, tolerances):
     for face in GUFaces:
         if face.Orientation == "Reversed":
             continue
-        
+
         if face.Index in omitfaces:
             continue
         surf_type = type(face.Surface)

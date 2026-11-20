@@ -26,7 +26,9 @@ from ...geo.surface_geometry import (
 
 def _require(tolerances, caller):
     if tolerances is None:
-        raise TypeError(f"{caller}() needs the run's Tolerances (tolerances=...): a default instance would silently ignore the user's values")
+        raise TypeError(
+            f"{caller}() needs the run's Tolerances (tolerances=...): a default instance would silently ignore the user's values"
+        )
     return tolerances
 
 
@@ -89,9 +91,7 @@ def Fuzzy(index, dtype, val, tol):
         fuzzy_logger.info(f"Cone Axis Angle_diff / Tolerance: {val} {tol}")
 
 
-def is_same_plane(
-    p1, p2, tolerances=None, fuzzy=(False, 0), stdtol=True
-):
+def is_same_plane(p1, p2, tolerances=None, fuzzy=(False, 0), stdtol=True):
     """The CSG-registry entry point for plane identity: same decision as `geo.surface_geometry.is_same_plane_surface`
     (that is the ONE implementation, unified 2026-09-22 -- see its own docstring), plus what only the registry needs:
     `add_pln_angle`/`add_pln_distance` for a non-real (`stdtol=False`) plane, and an opt-in near-miss diagnostic log

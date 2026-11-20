@@ -323,8 +323,7 @@ def _match_missing_sliver_strip(native_solid, free, seam_tol) -> float | None:
         for j in long_idx:
             if j == i:
                 continue
-            dev = max(_max_curve_deviation(free[i], free[j]),
-                      _max_curve_deviation(free[j], free[i]))
+            dev = max(_max_curve_deviation(free[i], free[j]), _max_curve_deviation(free[j], free[i]))
             if dev < ceiling and dev < OPEN_STRIP_THIN_RATIO * min(lengths[i], lengths[j]):
                 if partner_gap is None or dev < partner_gap:
                     partner_gap = dev
@@ -684,10 +683,10 @@ _OPEN_PROBLEM_REPAIRS = {
 
 def _diagnose_open_solid(native_solid, tolerances) -> str | None:
     """Classify an (already post-split) solid's open-ness:
-      * None            -- watertight, nothing to do
-      * "<known tag>"   -- open, recognised as a known repairable cause
-      * "unknown"       -- open, cause not recognised (leave it to the
-                           generic heal/reject path)
+    * None            -- watertight, nothing to do
+    * "<known tag>"   -- open, recognised as a known repairable cause
+    * "unknown"       -- open, cause not recognised (leave it to the
+                         generic heal/reject path)
     """
     free = _free_edges(native_solid)
     if not free:

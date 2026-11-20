@@ -39,6 +39,7 @@ def faces_touch(face1, face2) -> bool:
     chain before this was factored out, so this is a pure deduplication, not a behaviour change."""
     return face1.distToShape(face2)[0] < NUMERIC_TOL
 
+
 _SAME_SURFACE_PREDICATE = {
     GPlane: surface_geometry.is_same_plane_surface,
     GCylinder: surface_geometry.is_same_cylinder_surface,
@@ -498,9 +499,7 @@ def define_surface(face, surface=None):
     return surface
 
 
-def other_face_edge(
-    current_edge, current_face, Faces, outer_only=False, skip_slivers=False, *, tolerances=None, _visited=None
-):
+def other_face_edge(current_edge, current_face, Faces, outer_only=False, skip_slivers=False, *, tolerances=None, _visited=None):
     # skip_slivers=False preserves the original behavior for every existing
     # caller: returns just the found face. A caller that's walking adjacency
     # to find a real neighboring feature (get_adjacent_cylplane,

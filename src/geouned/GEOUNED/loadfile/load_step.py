@@ -42,9 +42,7 @@ def load_cad(filename, spline_surf, settings, options, corrupted_solids="stop", 
     else:
         m_dict = {}
 
-    gsolid_list, corrupted_solids_id, spline_solids_id = Gload_and_process_step(
-        filename, tolerances
-    )
+    gsolid_list, corrupted_solids_id, spline_solids_id = Gload_and_process_step(filename, tolerances)
 
     # Gload_and_process_step always keeps a spline-bearing solid's real
     # geometry (it has no notion of spline_surfaces' own 3-way stop/

@@ -37,6 +37,7 @@ def relative_tolerance(base: float, scale: float) -> float:
     needs the same effective tolerance for a diagnostic (e.g. the registry's fuzzy-match log)."""
     return max(base * scale, RELATIVE_TOL_ABS_FLOOR)
 
+
 # ---------------------------------------------------------------------------
 # Basic geometric predicates on GVector
 # ---------------------------------------------------------------------------
@@ -49,6 +50,7 @@ def is_same_value(v1: float, v2: float, tolerance: float = NUMERIC_DOUBLE_TOL) -
 # ---------------------------------------------------------------------------
 # "Is this the same underlying analytic surface" predicates
 # ---------------------------------------------------------------------------
+
 
 def axes_angle(axis_1: GVector, axis_2: GVector) -> float:
     """Deviation from parallel, in [0, pi/2] radians: the quantity `axes_parallel` compares (0 for two vectors along the
@@ -163,7 +165,9 @@ def is_same_plane_surface(plane_1, plane_2, tolerances) -> bool:
     tolerances it selects, rather than keeping its own copy of this decision (unified 2026-09-22 after the registry's
     old, origin-based copy was found to disagree with this one -- see CLAUDE.md).
     """
-    return plane_within(plane_1, plane_2, tolerances.pln_angle, tolerances.pln_distance, getattr(tolerances, "relativeTol", False))
+    return plane_within(
+        plane_1, plane_2, tolerances.pln_angle, tolerances.pln_distance, getattr(tolerances, "relativeTol", False)
+    )
 
 
 def is_same_oriented_plane_surface(plane_1, plane_2, tolerances) -> bool:
@@ -731,12 +735,12 @@ def convex_planes(plane_list, zaxis, closed) -> tuple[bool, str]:
             # unconditional False. The position/axis-based heuristic above
             # is for the open-ring case and doesn't apply here.
             return True, "Reversed"
-        
+
         p0, p1 = plane_list
         h0 = p0.Surf.Position.dot(p0.Surf.Axis)
         h1 = p1.Surf.Position.dot(p1.Surf.Axis)
         dotprod = p0.Surf.Axis.dot(p1.Surf.Axis)
-        pplane = (h0-h1*dotprod)*p0.Surf.Axis + (h1-h0*dotprod)*p1.Surf.Axis
+        pplane = (h0 - h1 * dotprod) * p0.Surf.Axis + (h1 - h0 * dotprod) * p1.Surf.Axis
         r0 = p0.Surf.Position - pplane
         r1 = p1.Surf.Position - pplane
         ncross = p0.Surf.Axis.cross(p1.Surf.Axis)
@@ -753,7 +757,6 @@ def convex_planes(plane_list, zaxis, closed) -> tuple[bool, str]:
     ref = ref - zaxis * ref.dot(zaxis)
     ref = ref.normalized()  # just in case the first plane is exactly on the axis
     orientation = "Forward" if plane_list[0].Surf.Axis.dot(ref) < 0 else "Reversed"
-
 
     angles = []
     for i, p in enumerate(plane_list):
@@ -817,21 +820,20 @@ def convex_planes(plane_list, zaxis, closed) -> tuple[bool, str]:
 
 def convex_from_points(sets):
     same_point = lambda a, b: (a - b).length < POINT_POINT_TOL
-    
+
     def same_segment(sa, sb):
-        match = (
-            (same_point(sa[0], sb[0]) and same_point(sa[1], sb[1])) or
-            (same_point(sa[0], sb[1]) and same_point(sa[1], sb[0]))
+        match = (same_point(sa[0], sb[0]) and same_point(sa[1], sb[1])) or (
+            same_point(sa[0], sb[1]) and same_point(sa[1], sb[0])
         )
         return match
-        
-    pair_match = lambda pa, pb : any(same_segment(sa,sb) for sa in pa for sb in pb)
+
+    pair_match = lambda pa, pb: any(same_segment(sa, sb) for sa in pa for sb in pb)
 
     n = len(sets)
     boundary_pairs = [(s[0:2], s[2:4]) for s in sets]
 
     # looking for not matching pairs
-    for i in range(n-1):
+    for i in range(n - 1):
         match_count = 0
         two_bounds = False
         pi = boundary_pairs[i]
@@ -845,19 +847,19 @@ def convex_from_points(sets):
                     two_bounds = True
                     break
         if not two_bounds:
-            break        
-               
+            break
+
     # sort pairs
     pairs_chain = [pi]
-    del(boundary_pairs[i])
+    del boundary_pairs[i]
     while len(boundary_pairs) > 0:
         for j, pj in enumerate(boundary_pairs):
             if pair_match(pairs_chain[-1], pj):
                 pairs_chain.append(pj)
-                del (boundary_pairs[j])
+                del boundary_pairs[j]
                 break
         else:
-            return False  # not all pairs can be chained together    
+            return False  # not all pairs can be chained together
 
     # flush point into chain list
     sorted_points = []
@@ -865,7 +867,7 @@ def convex_from_points(sets):
     if same_segment(p0[1], p1[0]) or same_segment(p0[1], p1[1]):
         sorted_points.extend(p0[0][0:2])
         sorted_points.extend(p0[1][0:2])
-    else:    
+    else:
         sorted_points.extend(reversed(p0[1][0:2]))
         sorted_points.extend(reversed(p0[0][0:2]))
 
@@ -873,52 +875,52 @@ def convex_from_points(sets):
         pi = sorted_points[-2:]
         if same_segment(pi, pj[0]):
             sorted_points.extend(pj[1][0:2])
-        else:    
+        else:
             sorted_points.extend(reversed(pj[0][0:2]))
 
     if two_bounds:
         closed = True
         tounching_points = True
-    else:    
+    else:
         closed = False
         tounching_points = same_point(sorted_points[0], sorted_points[-1])
 
     if tounching_points and closed:
         v0 = (sorted_points[0] - sorted_points[-1]).normalized()
         v1 = (sorted_points[1] - sorted_points[0]).normalized()
-        istart = 1  
+        istart = 1
     elif tounching_points and not closed:
         v0 = (sorted_points[0] - sorted_points[-2]).normalized()
-        v1 = (sorted_points[1] - sorted_points[0]).normalized() 
+        v1 = (sorted_points[1] - sorted_points[0]).normalized()
         istart = 1
     else:
         v0 = (sorted_points[1] - sorted_points[0]).normalized()
         v1 = (sorted_points[2] - sorted_points[1]).normalized()
         istart = 2
- 
+
     nloop = len(sorted_points) - 1
     ref = v0.cross(v1)
     if abs(ref.length) < POINT_POINT_TOL:
         ref = None
     else:
-        ref = ref.normalized()    
+        ref = ref.normalized()
 
     convex = True
-    for i in range(istart, nloop):    
+    for i in range(istart, nloop):
         v0 = v1
-        v1 = (sorted_points[i+1] - sorted_points[i]).normalized()
+        v1 = (sorted_points[i + 1] - sorted_points[i]).normalized()
         cross = v0.cross(v1)
         if ref:
             if abs(cross.length) < POINT_POINT_TOL:
                 continue
-            else:    
+            else:
                 if ref.dot(cross) < 0:
                     convex = False
                     break
         else:
             if cross.length >= POINT_POINT_TOL:
                 ref = cross.normalized()
-    return convex    
+    return convex
 
 
 def convex_round_corner_points(point_sets, zaxis) -> bool:

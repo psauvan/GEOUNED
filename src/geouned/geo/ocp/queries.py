@@ -85,11 +85,7 @@ def Gsolid_nonmanifold_edge_count(solid: GShape) -> int:
     """
     edge_faces = TopTools_IndexedDataMapOfShapeListOfShape()
     TopExp.MapShapesAndAncestors_s(solid.__native__, TopAbs_EDGE, TopAbs_FACE, edge_faces)
-    return sum(
-        1
-        for i in range(1, edge_faces.Extent() + 1)
-        if edge_faces.FindFromIndex(i).Size() != 2
-    )
+    return sum(1 for i in range(1, edge_faces.Extent() + 1) if edge_faces.FindFromIndex(i).Size() != 2)
 
 
 def Gin_contact(shape_a: GShape, shape_b: GShape, tolerance: float) -> bool:

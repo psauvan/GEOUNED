@@ -24,7 +24,6 @@ from ._native_utils import _bnd_box, _volume_props
 from .. import STRICT_EXCEPTIONS, STRICT_LEVEL_REPAIR
 from ..constants import VOLUME_MIN_E8
 
-
 # ---------------------------------------------------------------------------
 # Spatial queries between two independent shapes
 # ---------------------------------------------------------------------------
@@ -90,11 +89,7 @@ def Gsolid_nonmanifold_edge_count(solid: GShape) -> int:
     """
     edge_faces = TopTools_IndexedDataMapOfShapeListOfShape()
     topexp.MapShapesAndAncestors(solid.__native__, TopAbs_EDGE, TopAbs_FACE, edge_faces)
-    return sum(
-        1
-        for i in range(1, edge_faces.Size() + 1)
-        if edge_faces.FindFromIndex(i).Size() != 2
-    )
+    return sum(1 for i in range(1, edge_faces.Size() + 1) if edge_faces.FindFromIndex(i).Size() != 2)
 
 
 def Gin_contact(shape_a: GShape, shape_b: GShape, tolerance: float) -> bool:

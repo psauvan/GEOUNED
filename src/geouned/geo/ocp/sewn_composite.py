@@ -494,7 +494,9 @@ def _rebuild_edge_to_axial_range(edge: GEdge, axis_point: GVector, axis: GVector
     return GEdge(native)
 
 
-def _matched_axial_extension(edge1: GEdge, edge2: GEdge, axis_point: GVector, axis: GVector, span: float) -> tuple[GEdge, GEdge]:
+def _matched_axial_extension(
+    edge1: GEdge, edge2: GEdge, axis_point: GVector, axis: GVector, span: float
+) -> tuple[GEdge, GEdge]:
     """Rebuild `edge1`/`edge2` (the RoundCorner's own 2 real tangent
     generatrices) so BOTH share the exact same extended axial (V) range,
     instead of each being independently re-centered on its own original
@@ -568,7 +570,7 @@ def _cylinder_cap_arc(
     the circle's 2 complementary arcs passes through the angular position
     of `material_hint` -- the same local, construction-only side choice
     `_oversized_plane_face` already makes (point 2)."""
-    e1 = (p1 - center)
+    e1 = p1 - center
     e1 = (e1 - axis * e1.dot(axis)).normalized()
     e2 = axis.cross(e1).normalized()
 
@@ -584,9 +586,7 @@ def _cylinder_cap_arc(
     return GEdge(native_edge)
 
 
-def _oversized_cylinder_face(
-    cylinder: GCylinder, edge1_ext: GEdge, edge2_ext: GEdge, material_hint: GVector
-) -> GFace:
+def _oversized_cylinder_face(cylinder: GCylinder, edge1_ext: GEdge, edge2_ext: GEdge, material_hint: GVector) -> GFace:
     """Build the composite's own oversized cylindrical face, trimmed in the
     angular (U) direction by the 2 real (already-extended) tangent edges
     -- reused as-is, same native edge objects the 2 plane faces also use,
@@ -780,7 +780,9 @@ def _tcone_cap_face(plane: GPlane, wire) -> "GFace | None":
     if wire is None:
         return None
     xdir = plane.XDir if plane.XDir is not None else arbitrary_perpendicular(plane.Axis)
-    ax3 = gp_Ax3(to_native_vector(plane.Position), gp_Dir(plane.Axis.x, plane.Axis.y, plane.Axis.z), gp_Dir(xdir.x, xdir.y, xdir.z))
+    ax3 = gp_Ax3(
+        to_native_vector(plane.Position), gp_Dir(plane.Axis.x, plane.Axis.y, plane.Axis.z), gp_Dir(xdir.x, xdir.y, xdir.z)
+    )
     native_face = BRepBuilderAPI_MakeFace(gp_Pln(ax3), wire).Face()
     return GFace(native_face)
 
@@ -1038,13 +1040,19 @@ def _native_surface(surf):
     box)."""
     if isinstance(surf, GPlane):
         xdir = surf.XDir if surf.XDir is not None else arbitrary_perpendicular(surf.Axis)
-        ax3 = gp_Ax3(to_native_vector(surf.Position), gp_Dir(surf.Axis.x, surf.Axis.y, surf.Axis.z), gp_Dir(xdir.x, xdir.y, xdir.z))
+        ax3 = gp_Ax3(
+            to_native_vector(surf.Position), gp_Dir(surf.Axis.x, surf.Axis.y, surf.Axis.z), gp_Dir(xdir.x, xdir.y, xdir.z)
+        )
         return Geom_Plane(ax3)
     if isinstance(surf, GSphere):
         return Geom_SphericalSurface(gp_Ax3(to_native_vector(surf.Center), gp_Dir(0, 0, 1)), surf.Radius)
     if isinstance(surf, GCone):
         cone_xdir = arbitrary_perpendicular(surf.Axis)
-        ax3 = gp_Ax3(to_native_vector(surf.Apex), gp_Dir(surf.Axis.x, surf.Axis.y, surf.Axis.z), gp_Dir(cone_xdir.x, cone_xdir.y, cone_xdir.z))
+        ax3 = gp_Ax3(
+            to_native_vector(surf.Apex),
+            gp_Dir(surf.Axis.x, surf.Axis.y, surf.Axis.z),
+            gp_Dir(cone_xdir.x, cone_xdir.y, cone_xdir.z),
+        )
         return Geom_ConicalSurface(ax3, surf.SemiAngle, 0.0)
     if isinstance(surf, GCylinder):
         ax3 = gp_Ax3(to_native_vector(surf.Center), gp_Dir(surf.Axis.x, surf.Axis.y, surf.Axis.z))

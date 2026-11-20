@@ -17,7 +17,6 @@ from OCC.Core.TopExp import TopExp_Explorer
 from OCC.Core.TopoDS import topods
 from .topology import GSolid
 
-
 # ---------------------------------------------------------------------------
 # Boolean / split operations
 # ---------------------------------------------------------------------------

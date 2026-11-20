@@ -54,8 +54,14 @@ def test_same_plane_follows_the_tolerances_given():
 
 @pytest.mark.parametrize("factor, expected", [(0.9, True), (1.1, False)])
 def test_axis_angle_uses_each_surface_own_tolerance(factor, expected):
-    cyl = (_Surf(Radius=5.0, Axis=Z, Center=ORIGIN), _Surf(Radius=5.0, Axis=_tilted_axis(factor * TOL.cyl_angle), Center=ORIGIN))
-    cone = (_Surf(SemiAngle=0.3, Axis=Z, Apex=ORIGIN), _Surf(SemiAngle=0.3, Axis=_tilted_axis(factor * TOL.kne_angle), Apex=ORIGIN))
+    cyl = (
+        _Surf(Radius=5.0, Axis=Z, Center=ORIGIN),
+        _Surf(Radius=5.0, Axis=_tilted_axis(factor * TOL.cyl_angle), Center=ORIGIN),
+    )
+    cone = (
+        _Surf(SemiAngle=0.3, Axis=Z, Apex=ORIGIN),
+        _Surf(SemiAngle=0.3, Axis=_tilted_axis(factor * TOL.kne_angle), Apex=ORIGIN),
+    )
     tor = (
         _Surf(MajorRadius=20.0, MinorRadius=3.0, Axis=Z, Center=ORIGIN),
         _Surf(MajorRadius=20.0, MinorRadius=3.0, Axis=_tilted_axis(factor * TOL.tor_angle), Center=ORIGIN),
@@ -68,12 +74,18 @@ def test_axis_angle_uses_each_surface_own_tolerance(factor, expected):
 def test_distances_use_each_surface_own_tolerance():
     d = 0.5 * TOL.cyl_distance
     far = 2.0 * TOL.cyl_distance
-    assert sg.is_same_cylinder_surface(_Surf(Radius=5.0, Axis=Z, Center=ORIGIN), _Surf(Radius=5.0 + d, Axis=Z, Center=ORIGIN), TOL)
-    assert not sg.is_same_cylinder_surface(_Surf(Radius=5.0, Axis=Z, Center=ORIGIN), _Surf(Radius=5.0 + far, Axis=Z, Center=ORIGIN), TOL)
+    assert sg.is_same_cylinder_surface(
+        _Surf(Radius=5.0, Axis=Z, Center=ORIGIN), _Surf(Radius=5.0 + d, Axis=Z, Center=ORIGIN), TOL
+    )
+    assert not sg.is_same_cylinder_surface(
+        _Surf(Radius=5.0, Axis=Z, Center=ORIGIN), _Surf(Radius=5.0 + far, Axis=Z, Center=ORIGIN), TOL
+    )
     assert sg.is_same_sphere_surface(_Surf(Radius=5.0, Center=ORIGIN), _Surf(Radius=5.0, Center=GVector(d, 0, 0)), TOL)
     assert not sg.is_same_sphere_surface(_Surf(Radius=5.0, Center=ORIGIN), _Surf(Radius=5.0, Center=GVector(far, 0, 0)), TOL)
     # a cylinder's Center is an arbitrary point on its axis: sliding it along the axis must not matter
-    assert sg.is_same_cylinder_surface(_Surf(Radius=5.0, Axis=Z, Center=ORIGIN), _Surf(Radius=5.0, Axis=Z, Center=GVector(0, 0, 1e4)), TOL)
+    assert sg.is_same_cylinder_surface(
+        _Surf(Radius=5.0, Axis=Z, Center=ORIGIN), _Surf(Radius=5.0, Axis=Z, Center=GVector(0, 0, 1e4)), TOL
+    )
 
 
 def test_parallel_plane_surface_uses_pln_angle():
@@ -229,7 +241,10 @@ def test_geo_identity_predicates_read_each_surfaces_own_tolerance():
     cone = (_Surf(SemiAngle=0.3, Axis=Z, Apex=ORIGIN), _Surf(SemiAngle=0.3 + 5e-5, Axis=Z, Apex=ORIGIN))
     assert sg.is_same_cone_surface(*cone, Tolerances(kne_angle=1e-4))
     assert not sg.is_same_cone_surface(*cone, Tolerances(kne_angle=1e-5))
-    tor = (_Surf(MajorRadius=20.0, MinorRadius=3.0, Axis=Z, Center=ORIGIN), _Surf(MajorRadius=20.0 + 5e-5, MinorRadius=3.0, Axis=Z, Center=ORIGIN))
+    tor = (
+        _Surf(MajorRadius=20.0, MinorRadius=3.0, Axis=Z, Center=ORIGIN),
+        _Surf(MajorRadius=20.0 + 5e-5, MinorRadius=3.0, Axis=Z, Center=ORIGIN),
+    )
     assert sg.is_same_torus_surface(*tor, Tolerances(tor_distance=1e-4))
     assert not sg.is_same_torus_surface(*tor, Tolerances(tor_distance=1e-5))
 
@@ -280,9 +295,13 @@ def test_opposite_sense_does_not_depend_on_any_tolerance():
 def test_same_oriented_plane_needs_same_plane_and_same_sense():
     plane = _Surf(Axis=Z, Position=ORIGIN)
     assert sg.is_same_oriented_plane_surface(plane, _Surf(Axis=Z, Position=GVector(3, 0, 1e-6)), TOL)
-    assert not sg.is_same_oriented_plane_surface(plane, _Surf(Axis=GVector(0, 0, -1), Position=ORIGIN), TOL)  # same plane, reversed
+    assert not sg.is_same_oriented_plane_surface(
+        plane, _Surf(Axis=GVector(0, 0, -1), Position=ORIGIN), TOL
+    )  # same plane, reversed
     assert not sg.is_same_oriented_plane_surface(plane, _Surf(Axis=Z, Position=GVector(0, 0, 1.0)), TOL)  # another plane
-    assert sg.is_same_plane_surface(plane, _Surf(Axis=GVector(0, 0, -1), Position=ORIGIN), TOL)  # ... which IS the same infinite plane
+    assert sg.is_same_plane_surface(
+        plane, _Surf(Axis=GVector(0, 0, -1), Position=ORIGIN), TOL
+    )  # ... which IS the same infinite plane
 
 
 def test_same_oriented_plane_uses_the_users_tolerances():
@@ -443,9 +462,13 @@ def test_sphere_and_cone_fuzzy_are_off_without_fuzzy(monkeypatch):
 
     calls = _record_fuzzy(monkeypatch)
     tol = Tolerances()
-    is_same_sphere(_Surf(Radius=10.0 + 1.5 * tol.sph_distance, Center=ORIGIN), _Surf(Radius=10.0, Center=ORIGIN), tolerances=tol)
+    is_same_sphere(
+        _Surf(Radius=10.0 + 1.5 * tol.sph_distance, Center=ORIGIN), _Surf(Radius=10.0, Center=ORIGIN), tolerances=tol
+    )
     is_same_cone(
-        _Surf(Apex=ORIGIN, Axis=Z, SemiAngle=0.3 + 1.5 * tol.kne_angle), _Surf(Apex=ORIGIN, Axis=Z, SemiAngle=0.3), tolerances=tol
+        _Surf(Apex=ORIGIN, Axis=Z, SemiAngle=0.3 + 1.5 * tol.kne_angle),
+        _Surf(Apex=ORIGIN, Axis=Z, SemiAngle=0.3),
+        tolerances=tol,
     )
     assert calls == []
 

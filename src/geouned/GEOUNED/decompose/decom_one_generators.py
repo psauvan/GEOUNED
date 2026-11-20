@@ -698,8 +698,7 @@ def generic_split(solid, options, tolerances, loop=0, healed=False):
         # file's own true-vs-decomposed volume match IMPROVING (3.19e-3
         # -> 1.44e-3 relative) alongside it, not a sign of wasted work.
         fix_changed_something = (
-            len(fixed.Faces) != len(solid.Faces)
-            or not volume_within(fixed.Volume, solid.Volume, NUMERIC_DOUBLE_TOL)
+            len(fixed.Faces) != len(solid.Faces) or not volume_within(fixed.Volume, solid.Volume, NUMERIC_DOUBLE_TOL)
         ) and _fix_result_is_sane(fixed, solid.Volume)
         if fix_changed_something:
             # Rebuild the real candidate list against the FIXED geometry,

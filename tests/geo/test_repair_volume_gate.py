@@ -13,7 +13,12 @@ def test_every_healing_repair_shares_one_volume_gate():
     # window of (2.0e-4, 5.18e-4).
     assert constants.MAX_REPAIR_VOLUME_REL_CHANGE == 4.0e-4
     # the four per-repair constants (1e-2, 3e-4, 5e-4, 1e-3) are gone
-    for old in ("MAX_DEFEATURE_VOLUME_REL_CHANGE", "MAX_SPLIT_RING_VOLUME_REL_CHANGE", "MAX_SLIVER_HEAL_VOLUME_REL_CHANGE", "MAX_HEAL_TOPOLOGY_VOLUME_REL_CHANGE"):
+    for old in (
+        "MAX_DEFEATURE_VOLUME_REL_CHANGE",
+        "MAX_SPLIT_RING_VOLUME_REL_CHANGE",
+        "MAX_SLIVER_HEAL_VOLUME_REL_CHANGE",
+        "MAX_HEAL_TOPOLOGY_VOLUME_REL_CHANGE",
+    ):
         assert not hasattr(constants, old), old
 
 

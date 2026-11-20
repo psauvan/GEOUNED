@@ -673,12 +673,12 @@ def Get_primitive_surfaces(mcnp_surfaces, scale=10.0):
             Stype = "torus"
             p = _gvec(MCNPparams[0:3])
             Ra, Rb, Rc = MCNPparams[3:6]
-            if abs(Ra) < abs(Rc) : # check degenerate
+            if abs(Ra) < abs(Rc):  # check degenerate
                 deg = -1 if Ra < 0 else 1
                 Ra = abs(Ra)
             else:
-                deg =  0
-                
+                deg = 0
+
             if MCNPtype == "TX":
                 v = X_vec
             elif MCNPtype == "TY":

@@ -391,7 +391,11 @@ class myBox:
         else:
             if boundBox is not None:
                 boundBox = to_gboundbox(boundBox)
-                if boundBox.XLength <= NUMERIC_DOUBLE_TOL or boundBox.YLength <= NUMERIC_DOUBLE_TOL or boundBox.ZLength <= NUMERIC_DOUBLE_TOL:
+                if (
+                    boundBox.XLength <= NUMERIC_DOUBLE_TOL
+                    or boundBox.YLength <= NUMERIC_DOUBLE_TOL
+                    or boundBox.ZLength <= NUMERIC_DOUBLE_TOL
+                ):
                     self.Box = None
                 else:
                     self.Box = boundBox

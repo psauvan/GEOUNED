@@ -3,6 +3,7 @@
 The tolerances object must be threaded from `CadToCsg(tolerances=...)` down to where it is read. The only places allowed to
 create one are the ones that stand in for "the caller did not give any".
 """
+
 import ast
 import pathlib
 

@@ -37,7 +37,11 @@ class CellObj:
 
     def makeBox(self):
         boundBox = self.boundBox.Box
-        if boundBox.XLength < NUMERIC_DOUBLE_TOL or boundBox.YLength < NUMERIC_DOUBLE_TOL or boundBox.ZLength < NUMERIC_DOUBLE_TOL:
+        if (
+            boundBox.XLength < NUMERIC_DOUBLE_TOL
+            or boundBox.YLength < NUMERIC_DOUBLE_TOL
+            or boundBox.ZLength < NUMERIC_DOUBLE_TOL
+        ):
             return None
         else:
             return Gmake_box(

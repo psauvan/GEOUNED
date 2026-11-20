@@ -739,7 +739,7 @@ class Torus:
             if degenerated == 0:
                 outer = None
             else:
-                outer = degenerated > 0    
+                outer = degenerated > 0
             self.shape = Gmake_torus_elliptic(center, axis, Ra, Rc, Rb, outer)  # elliptic OR degenerate circular torus
 
 
