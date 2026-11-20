@@ -38,7 +38,7 @@ Documentation = "https://geouned-org.github.io/GEOUNED/index.html"
 [project.optional-dependencies]
 tests = [
     "pytest",
-    "black==24.4.2",
+    "black==26.1.0",
 ]
 docs = [
   "sphinx",
