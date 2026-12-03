@@ -309,7 +309,16 @@ def Gload_step_labels(filename: str) -> list[GLabelNode]:
     from OCP.STEPCAFControl import STEPCAFControl_Reader
     from OCP.TCollection import TCollection_ExtendedString
     from OCP.TDataStd import TDataStd_Name
-    from OCP.TDF import TDF_Label, TDF_LabelSequence
+    from OCP.TDF import TDF_Label
+
+    try:
+        # OCP < 8.0: this templated container class lives in TDF itself.
+        from OCP.TDF import TDF_LabelSequence
+    except ImportError:
+        # OCP >= 8.0: consolidated into the generic OCP.collections
+        # module under a new name -- same Length()/Value() API,
+        # confirmed directly.
+        from OCP.collections import Sequence_TDF_Label as TDF_LabelSequence
     from OCP.TDocStd import TDocStd_Document
     from OCP.XCAFApp import XCAFApp_Application
     from OCP.XCAFDoc import XCAFDoc_DocumentTool

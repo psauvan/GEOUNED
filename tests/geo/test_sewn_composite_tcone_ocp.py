@@ -107,7 +107,7 @@ def test_gmake_sewn_tcone_builds_a_watertight_shell():
     native_shell = tool.__native__
     from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
     from OCP.TopExp import TopExp, TopExp_Explorer
-    from OCP.TopTools import TopTools_IndexedDataMapOfShapeListOfShape
+    from geouned.geo.ocp._native_utils import TopTools_IndexedDataMapOfShapeListOfShape
 
     edge_face_map = TopTools_IndexedDataMapOfShapeListOfShape()
     TopExp.MapShapesAndAncestors_s(native_shell, TopAbs_EDGE, TopAbs_FACE, edge_face_map)

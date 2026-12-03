@@ -18,9 +18,8 @@ from OCP.TopAbs import (
 )
 from OCP.TopExp import TopExp, TopExp_Explorer
 from OCP.TopoDS import TopoDS
-from OCP.TopTools import TopTools_IndexedDataMapOfShapeListOfShape
 from .topology import GShape
-from ._native_utils import _bnd_box, _volume_props
+from ._native_utils import TopTools_IndexedDataMapOfShapeListOfShape, _bnd_box, _volume_props
 from .. import STRICT_EXCEPTIONS, STRICT_LEVEL_REPAIR
 from ..constants import VOLUME_MIN_E8
 

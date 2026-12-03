@@ -658,6 +658,23 @@ def order_plane_face(Faces, omitfaces, min_area=None, min_face_width=None, *, to
 
 
 def omit_isolated_planes(Faces, omitfaces, *, tolerances):
+    if len(Faces) <= 2:
+        # A solid with 2 or fewer faces has no genuinely redundant plane
+        # to omit -- every face is load-bearing. Confirmed live,
+        # 2026-12-03, esfera/Barrel_bottom.stp under OCP 8.0.1.1: a
+        # near-zero-thickness slab artifact of a failed Gfuse_solids
+        # boolean fuse (see geo/solid_ops.py::merge_sliver_pieces) is
+        # bounded by exactly 2 parallel planes and nothing else -- the
+        # loop below finds each one "adjacent to a parallel plane" and
+        # omits one of them (whichever is visited first), leaving the
+        # written cell definition bounded by a SINGLE, unbounded
+        # half-space instead of the real thin slab, which caused real
+        # d1suned lost particles. This function's own intended use case
+        # (dropping a plane already redundant with a Can/TCone composite
+        # just extracted from the SAME solid) always leaves at least one
+        # other, non-planar bounding face behind -- never reachable for
+        # a solid whose own entire boundary is just these 2 planes.
+        return
     for f in Faces:
         if f.Index in omitfaces:
             continue

@@ -49,8 +49,19 @@ from OCP.gp import (
     gp_Pnt2d,
     gp_Vec2d,
 )
-from OCP.TColgp import TColgp_HArray1OfPnt2d
-from OCP.TColStd import TColStd_HArray1OfReal
+
+try:
+    # OCP < 8.0: these templated array/handle classes live in their own
+    # per-type modules.
+    from OCP.TColgp import TColgp_HArray1OfPnt2d
+    from OCP.TColStd import TColStd_HArray1OfReal
+except ImportError:
+    # OCP >= 8.0: the same classes were consolidated into one generic
+    # OCP.collections module under new names (TColgp_HArray1OfPnt2d ->
+    # HArray1_gp_Pnt2d, TColStd_HArray1OfReal -> HArray1_double) -- same
+    # constructor/SetValue/Value/Length API, confirmed directly.
+    from OCP.collections import HArray1_gp_Pnt2d as TColgp_HArray1OfPnt2d
+    from OCP.collections import HArray1_double as TColStd_HArray1OfReal
 from OCP.IFSelect import IFSelect_RetDone
 from OCP.ShapeBuild import ShapeBuild_ReShape
 from OCP.ShapeFix import ShapeFix_Face, ShapeFix_Shape, ShapeFix_Solid
@@ -75,10 +86,6 @@ from OCP.TopoDS import (
     TopoDS,
     TopoDS_Shell,
     TopoDS_Vertex,
-)
-from OCP.TopTools import (
-    TopTools_IndexedDataMapOfShapeListOfShape,
-    TopTools_ListOfShape,
 )
 from .. import STRICT_EXCEPTIONS, STRICT_LEVEL_REPAIR
 from ..vector_geometry import GVector
@@ -106,7 +113,11 @@ from ..surface_geometry import is_same_plane_surface
 from ._native_utils import _unify_same_domain_safe
 from .topology import GEdge, GFace, GPlane, GSolid, Gclassify_surface
 from .boolean import _exploded_solids
-from ._native_utils import _volume_props
+from ._native_utils import (
+    TopTools_IndexedDataMapOfShapeListOfShape,
+    TopTools_ListOfShape,
+    _volume_props,
+)
 
 
 def Gdefeature(solid: "GSolid", faces: "list[GFace]", sliver_edge_rel_tol) -> "GSolid | None":
@@ -667,8 +678,11 @@ def _wire_bbox_diag(native_wire) -> float:
     BRepBndLib.Add_s(native_wire, box)
     if box.IsVoid():
         return 0.0
-    xmin, ymin, zmin, xmax, ymax, zmax = box.Get()
-    return (xmax - xmin) ** 2 + (ymax - ymin) ** 2 + (zmax - zmin) ** 2
+    # CornerMin()/CornerMax() (not Get()) -- OCP >= 8.0 changed Get()'s
+    # own return type to an unregistered C++ struct pybind11 can't
+    # convert, but these two stayed plain gp_Pnt on both versions.
+    pmin, pmax = box.CornerMin(), box.CornerMax()
+    return (pmax.X() - pmin.X()) ** 2 + (pmax.Y() - pmin.Y()) ** 2 + (pmax.Z() - pmin.Z()) ** 2
 
 
 def _merge_coplanar_group(group_faces: list, plane_desc):

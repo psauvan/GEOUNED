@@ -29,10 +29,9 @@ from OCP.TopoDS import (
     TopoDS,
     TopoDS_Shell,
 )
-from OCP.TopTools import TopTools_IndexedDataMapOfShapeListOfShape
 from .. import STRICT_EXCEPTIONS, STRICT_LEVEL_REPAIR
 from ..constants import DEFAULT_FIX_TOLERANCE, MAX_REPAIR_VOLUME_REL_CHANGE, SEW_TOLERANCE
-from ._native_utils import _volume_props
+from ._native_utils import TopTools_IndexedDataMapOfShapeListOfShape, _volume_props
 from ..volume_utils import volume_within
 
 

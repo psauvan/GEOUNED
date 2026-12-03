@@ -157,8 +157,11 @@ def _solid_diagonal(native_solid) -> float:
     BRepBndLib.Add_s(native_solid, box)
     if box.IsVoid():
         return 0.0
-    xmin, ymin, zmin, xmax, ymax, zmax = box.Get()
-    return ((xmax - xmin) ** 2 + (ymax - ymin) ** 2 + (zmax - zmin) ** 2) ** 0.5
+    # CornerMin()/CornerMax() (not Get()) -- OCP >= 8.0 changed Get()'s
+    # own return type to an unregistered C++ struct pybind11 can't
+    # convert, but these two stayed plain gp_Pnt on both versions.
+    pmin, pmax = box.CornerMin(), box.CornerMax()
+    return ((pmax.X() - pmin.X()) ** 2 + (pmax.Y() - pmin.Y()) ** 2 + (pmax.Z() - pmin.Z()) ** 2) ** 0.5
 
 
 def _edge_length(native_edge) -> float:

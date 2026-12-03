@@ -31,6 +31,24 @@ from OCP.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
 from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SOLID
 from OCP.TopExp import TopExp_Explorer
 from OCP.TopoDS import TopoDS
+
+try:
+    # OCP < 8.0: these templated container classes live in their own
+    # TopTools module.
+    from OCP.TopTools import (
+        TopTools_IndexedDataMapOfShapeListOfShape,
+        TopTools_ListOfShape,
+    )
+except ImportError:
+    # OCP >= 8.0: consolidated into one generic OCP.collections module
+    # under new names -- same Append/Extent/FindFromIndex/FindKey/Size
+    # API, confirmed directly. Re-exported here so every other geo/ocp/
+    # module can import these 2 names from one place instead of
+    # repeating this same compatibility shim.
+    from OCP.collections import (
+        IndexedDataMap_TopoDS_Shape_List_TopoDS_Shape_TopTools_ShapeMapHasher as TopTools_IndexedDataMapOfShapeListOfShape,
+        List_TopoDS_Shape as TopTools_ListOfShape,
+    )
 from ..constants import NUMERIC_TOL, POINT_POINT_TOL
 from ..vector_geometry import (
     GBoundBox,
@@ -181,8 +199,11 @@ def _project_point_on_surface(point: GVector, geom_surface) -> tuple[float, floa
 def _bnd_box(shape) -> GBoundBox:
     box = Bnd_Box()
     BRepBndLib.Add_s(shape, box)
-    xmin, ymin, zmin, xmax, ymax, zmax = box.Get()
-    return GBoundBox(xmin, ymin, zmin, xmax, ymax, zmax)
+    # CornerMin()/CornerMax() (not Get()) -- OCP >= 8.0 changed Get()'s
+    # own return type to an unregistered C++ struct pybind11 can't
+    # convert, but these two stayed plain gp_Pnt on both versions.
+    pmin, pmax = box.CornerMin(), box.CornerMax()
+    return GBoundBox(pmin.X(), pmin.Y(), pmin.Z(), pmax.X(), pmax.Y(), pmax.Z())
 
 
 def _degenerate_pole_surface_signature(face):

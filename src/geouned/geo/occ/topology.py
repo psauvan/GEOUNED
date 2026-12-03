@@ -908,6 +908,16 @@ class GFace:
         classifier = BRepTopAdaptor_FClass2d(self.__native__, POINT_CLASSIFY_TOL)
         return classifier.Perform(gp_Pnt2d(u, v)) != 1  # != TopAbs_OUT
 
+    def is_strictly_inside_domain(self, u: float, v: float) -> bool:
+        """Like `is_part_of_domain`, but a point classified exactly ON
+        the trimmed boundary does NOT count -- see `geo/ocp/topology.py`'s
+        own sibling method docstring for why this distinction matters
+        (an OCP>=8.0-only classifier discrepancy); kept here too so
+        `solid_defects._face_boundary_inside_domain`'s duck-typed call
+        works identically on both engines."""
+        classifier = BRepTopAdaptor_FClass2d(self.__native__, POINT_CLASSIFY_TOL)
+        return classifier.Perform(gp_Pnt2d(u, v)) == 0  # == TopAbs_IN
+
     def tessellate(self, tolerance: float, reset: bool = False) -> list[GVector]:
         if reset:
             breptools.Clean(self.__native__)

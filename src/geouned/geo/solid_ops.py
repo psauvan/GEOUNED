@@ -363,9 +363,30 @@ def merge_sliver_pieces(pieces, tolerances):
     result is never itself re-examined for new sliver faces.
 
     Returns a (possibly shorter) list of GSolid: a non-sliver piece with
-    no sliver merged into it is returned unchanged; a sliver with no
-    real (`_shared_face_area > 0`) neighbor among the non-sliver pieces
-    is also kept unchanged (nothing sensible to merge it into)."""
+    no sliver merged into it is returned unchanged. A sliver that cannot
+    actually be eliminated this way -- no real (`_shared_face_area > 0`)
+    neighbor among the non-sliver pieces, or `Gfuse_solids` itself fails
+    to produce one genuine, volume-conserved solid -- is DROPPED rather
+    than kept as its own output piece (fixed 2026-12-03, per direct user
+    design, after `esfera/Barrel_bottom.stp` under OCP 8.0.1.1 showed
+    why keeping it is actively harmful, not just imprecise): by
+    `is_sliver_solid`'s own definition a sliver's average thickness is
+    below `SLIVER_SOLID_VOL_AREA_RATIO` (5e-2 mm) everywhere, so its real
+    volume is always negligible relative to any solid it was ever a part
+    of -- but a bare 2-3-face sliver passed on to `simple_solid_definition`
+    as its own, first-class decomposed piece is a genuinely fragile input:
+    it can trigger `omit_isolated_planes` into omitting its only other
+    bounding plane (leaving an unbounded half-space instead of the real
+    thin slab) and, even once that is guarded against, still introduces
+    extra, physically meaningless 2-plane AND-terms into the cell's own
+    boolean OR, which is exactly what produced Barrel_bottom.stp's own
+    MCNP lost particles. Dropping it keeps `meta_obj.Solids` down to the
+    one real, well-formed solid the rest of the pipeline actually cares
+    about, at the cost of a volume error several orders of magnitude
+    below `SLIVER_SOLID_VOL_AREA_RATIO`'s own threshold times the
+    sliver's own area -- confirmed negligible against this project's own
+    `MAX_REPAIR_VOLUME_REL_CHANGE`-scale tolerances in every measured
+    case so far."""
     slivers = [p for p in pieces if is_sliver_solid(p)]
     if not slivers:
         return list(pieces)
@@ -394,13 +415,46 @@ def merge_sliver_pieces(pieces, tolerances):
             # out, from parts carrying inflated edge tolerances) -- keep
             # the parts unmerged rather than accept that.
             parts_volume = sum(abs(p.Volume) for p in parts)
-            if fused is not None and volume_within(abs(fused.Volume), parts_volume, MAX_REPAIR_VOLUME_REL_CHANGE):
+            # Gfuse_solids's own documented policy falls back to an
+            # UNFUSED Gmake_compound (one GSolid wrapping several native
+            # TopoDS_Solid, see its own docstring) when the real boolean
+            # fuse genuinely fails -- that compound trivially conserves
+            # volume (it's just `parts` wrapped unchanged), so the volume
+            # check above alone can never catch this case. Confirmed
+            # live, 2026-12-02, esfera/Barrel_bottom.stp under OCP
+            # 8.0.1.1: `fused` came back a 3-solid compound (the real
+            # body + both slivers, never actually merged) that passed
+            # the volume gate -- `result.append(fused)` then silently
+            # handed meta_obj.Solids a "piece" that isn't one native
+            # solid at all, which simple_solid_definition (reading only
+            # .Solids[0]) read as just one of the two microscopic
+            # slivers, writing a cell definition for 8 mm^3 instead of
+            # the real ~786 million mm^3 body. A decomposed piece must
+            # stay exactly what the rest of the pipeline assumes it is --
+            # one single, genuinely irreducible native solid -- so a
+            # fuse that didn't achieve that is treated the same as one
+            # that failed outright: drop the sliver(s) below rather than
+            # pass them on as their own, separately-written pieces (see
+            # this function's own docstring for why that is now the
+            # policy, not just keeping them unmerged).
+            if (
+                fused is not None
+                and len(fused.Solids) == 1
+                and volume_within(abs(fused.Volume), parts_volume, MAX_REPAIR_VOLUME_REL_CHANGE)
+            ):
                 result.append(fused)
             else:
-                result.extend(parts)
+                # The fuse itself failed to produce one genuine solid --
+                # keep the real (non-sliver) candidate, but drop the
+                # sliver(s) that couldn't be merged into it rather than
+                # pass them through as their own, separately-written
+                # pieces. See this function's own docstring for why.
+                result.append(candidate)
         else:
             result.append(candidate)
-    result.extend(unmatched)
+    # `unmatched` slivers have no real neighbor to merge into at all --
+    # the same "cannot be eliminated by merging" case, so they are
+    # dropped too, not kept as isolated pieces.
     return result
 
 

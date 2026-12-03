@@ -5097,6 +5097,381 @@ gaps for whenever it's picked back up:
 
 ### Shared / cross-cutting (touches both pipelines, or is test-fixture housekeeping)
 
+- **OCP >= 8.0 compatibility added to `geo/ocp/`, 2026-12-02 -- the
+  codebase used to hard-depend on OCP 7.9.3.1's own binding layout;
+  conda-forge's latest `ocp` release (8.0.1.1, wrapping OCCT 8.0.1,
+  vs. the project's pinned `ocpenv` at 7.9.3.1/OCCT 7.9.3) reorganizes
+  several bindings, breaking every one of these 4 import sites until
+  fixed.** Investigated to compare GEOUNED's own behavior across a
+  kernel-version upgrade, not in response to a user-reported bug.
+  **Root cause, confirmed via a real web search before touching
+  anything** (per direct user instruction, to rule out a one-off
+  packaging defect before assuming a code fix was even warranted): OCP
+  >= 8.0 deliberately consolidated every templated container/array/
+  handle class (previously spread across per-type modules --
+  `TColgp_*`, `TColStd_*`, `TopTools_*`, `TDF_*`) into one generic
+  `OCP.collections` module under new, type-parameterized names (e.g.
+  `TColgp_HArray1OfPnt2d` -> `HArray1_gp_Pnt2d`, `TopTools_ListOfShape`
+  -> `List_TopoDS_Shape`, `TDF_LabelSequence` -> `Sequence_TDF_Label`)
+  -- confirmed to have the identical `SetValue`/`Value`/`Length`/
+  `Append`/`Extent`/`FindFromIndex`/`FindKey`/`Size` API, just a
+  different import path. Separately, `BRepTopAdaptor_FClass2d` (2D
+  point-in-face classification, `GFace.is_part_of_domain`) is no
+  longer bound at all under OCP >= 8.0 -- its real OCCT replacement,
+  `IntTools_FClass2d`, has the identical `(face, tol)` constructor +
+  `.Perform(gp_Pnt2d)` API and exists under BOTH OCP versions, so this
+  one was swapped outright rather than kept behind a compatibility
+  branch. And `Bnd_Box.Get()` changed its own return type to an
+  unregistered C++ struct (`Bnd_Box::Limits`) pybind11 can't convert at
+  all under OCP >= 8.0 -- `CornerMin()`/`CornerMax()` (returning a
+  plain `gp_Pnt`) exist, identically, under both versions, so this one
+  also needed no version branch.
+  **Fix**: every `from OCP.TColgp/TColStd/TopTools/TDF import ...` site
+  in `geo/ocp/` (`repair.py`, `spline_quadrics.py`, `io.py`, plus
+  `queries.py`/`split_coaxial_cone.py`/`split_repair.py` for the
+  `TopTools` pair) now tries the OCP < 8.0 import first, falling back
+  to the `OCP.collections` name on `ImportError` -- the `TopTools` pair
+  specifically centralized into `_native_utils.py` (re-exported from
+  there) instead of repeating the same `try`/`except` at 4 production +
+  2 test call sites. `BRepTopAdaptor_FClass2d` -> `IntTools_FClass2d`
+  and every `box.Get()` -> `box.CornerMin()`/`CornerMax()` (5 sites:
+  `_native_utils.py::_bnd_box`, `open_solid_repair.py`,
+  `repair.py::_wire_bbox_diag`, `spline_quadrics.py::_face_diagonal`,
+  `topology.py::optimal_bounding_box`) needed no branch at all, since
+  both resolve identically on OCP 7.9.3.1 and 8.0.1.1. `occ` (pythonocc-
+  core/SWIG, a completely different binding generator) is entirely
+  unaffected -- none of this touches `geo/occ/`.
+  **A separate, unrelated environment problem found and fixed while
+  setting up a fresh conda env for OCP 8.0.1.1 (`ocpenv_8_0_1`,
+  alongside the existing `ocpenv` at 7.9.3.1, kept side by side
+  specifically for this kind of version comparison)**: a plain,
+  isolated `numpy.linalg.lstsq` call crashed the whole process
+  (Windows `0xC06D007F`, an illegal instruction) with no OCP involved
+  at all -- traced to conda's solver picking an MKL-linked
+  `libblas`/`libcblas`/`liblapack` for this fresh environment (unlike
+  the original `ocpenv`, which resolved to OpenBLAS) and that specific
+  MKL build misbehaving on this machine's CPU. Fixed by forcing
+  `libblas/libcblas/liblapack=*=*openblas` explicitly, matching the
+  existing `ocpenv`. Not a GEOUNED or OCP bug -- purely an environment-
+  provisioning gotcha worth remembering next time a fresh env is built
+  for this project.
+  **Verified**: `tests/geo -k ocp` (57 passed/7 skipped) and
+  `tests/geo/test_ocp_impl.py` + `tests/test_cadtocsg.py` (94 passed)
+  identical on both OCP 7.9.3.1 and 8.0.1.1, zero regressions on
+  7.9.3.1 from any of these changes (every fix is a backward-compatible
+  shim or a call that already resolves identically on both versions).
+  **Full `Solidos/test_models` corpus comparison, both OCP versions,
+  same GEOUNED code (editable install, same repo) -- 184 files
+  (excluding `Big_*`), decompose + build_solid_definition only (no
+  void/export), one fresh subprocess per file in its own isolated `cwd`
+  (see the methodology note below)**: **172/184 convert in both, 9
+  error + 3 crash/timeout in both -- the exact same files in both
+  buckets (0 "status flips"), and 0 piece-count differences anywhere**.
+  Exactly 2 files show any numeric difference at all: `tangente/VV.stp`
+  (volume differs by ~8e-12 relative, pure float noise, definition text
+  identical for the first 400 characters) and `esfera/Barrel_bottom.stp`
+  (a real, root-caused difference -- see its own entry immediately
+  below). Methodology note: the FIRST attempt at this comparison ran
+  both OCP-version scans concurrently, each with 6 parallel subprocess
+  workers, all sharing the SAME `decompose_cache/` directory in the
+  repo root -- `Settings.load_from_cache`'s own unconditional write-on-
+  success behavior (see that feature's own entry further down) means
+  many processes writing to the same cache concurrently produces real
+  file-I/O races (`WinError 2/32/145`), which showed up as 11 spurious
+  "status flips" between versions on the first attempt -- NOT a kernel
+  difference. Re-run with each subprocess given its own fresh, isolated
+  `cwd` (via `tempfile.TemporaryDirectory`), which eliminated every one
+  of those 11 flips -- a reminder that this cache's own "write
+  unconditionally, every run" design (by itself entirely correct for a
+  single real user workflow) is not safe for concurrent-process corpus
+  scanning without this kind of isolation.
+  **`esfera/Barrel_bottom.stp`: initially (wrongly) judged "not a bug,
+  correctly absorbed by safety nets" -- a direct user challenge to that
+  conclusion, backed by a Monte Carlo check, proved it a real,
+  previously-unnoticed bug in `merge_sliver_pieces`
+  (`geo/solid_ops.py`), now fixed, 2026-12-02.** The volume-only
+  comparison this entry originally relied on (summarized below) was
+  real but insufficient -- it never checked whether the WRITTEN cell
+  definition actually reproduces the true solid's shape, only that its
+  own reported volume looked plausible.
+  **Diagnosis, Monte Carlo point-sampling against the true CAD solid
+  (the same methodology as the `one_degenerated_torus_plane` fix
+  above)**: evaluating the written `OR[AND[ 1 ]]` (8.0.1.1's original
+  output) against ground truth gave **0% agreement** -- every
+  true-inside sample fell outside the written region, and the written
+  region itself included material that isn't real. 7.9.3.1's own
+  `OR[AND[ 2 3 4 -1 ]]` gave 100% agreement on the same check. The
+  written cell under 8.0.1.1 was genuinely wrong, not a legitimate
+  simplification as first assumed.
+  **Root cause, traced step by step (not guessed)**: `Gsplit` tracing
+  confirmed the 4th candidate (a sphere) splits the solid into 3 pieces
+  under 8.0.1.1 (one real ~786,461,040 mm^3 body + 2 genuine 8.23 mm^3
+  slivers) while leaving it unsplit under 7.9.3.1 -- so far matching
+  the original analysis. But `ensure_healed` turned out to be a no-op
+  (confirmed directly, `changed=False`), and the REAL discovery came
+  from checking `solid.Solids` directly: the single decomposed "piece"
+  GEOUNED was treating as one irreducible solid was actually a
+  `TopoDS_Compound` of **3 separate native solids** (the real body +
+  both slivers, UNFUSED) -- `merge_sliver_pieces`'s own call into
+  `Gfuse_solids(main_body, [sliver1, sliver2])` had fallen back to
+  `Gfuse_solids`'s own documented "repair + fuse + compound fallback"
+  policy (its own docstring: "falls back through `fix(1e-6)` and
+  finally an unfused `Gmake_compound`... rather than raising") because
+  the real boolean fuse failed under OCCT 8.0.1 for this specific
+  triple (never attempted under 7.9.3.1, since the split never produced
+  the slivers there in the first place). `merge_sliver_pieces`'s own
+  acceptance check (`volume_within(abs(fused.Volume), parts_volume,
+  MAX_REPAIR_VOLUME_REL_CHANGE)`) could never catch this: an unfused
+  compound trivially conserves volume (it's just the original parts
+  wrapped unchanged), so the check passed and the compound was accepted
+  as if it were "the merged piece". Everything downstream
+  (`simple_solid_definition`, and everything else that assumes a
+  decomposed piece is exactly one native solid) silently read only
+  `solid.Solids[0]` -- here, one of the two 8.23 mm^3 slivers -- and
+  wrote a cell definition for that alone, discarding the real
+  ~786-million-mm^3 body entirely.
+  **A first fix attempt, tried and reverted per direct user
+  correction**: patching `simple_solid_definition` itself to recurse
+  over `solid.Solids` and OR the sub-terms together "fixed" this one
+  symptom, but was the wrong layer -- per the user's own architectural
+  point, `simple_solid_definition` must only ever receive a single,
+  genuinely irreducible solid (`meta_obj.Solids` is BY DESIGN a list of
+  such solids; `basic_solid`/`healed_solid` are each supposed to be
+  exactly one native solid). Patching the symptom there would have left
+  the same latent assumption-violation reachable from every OTHER
+  caller that trusts a decomposed piece to be one solid. The right fix
+  is where the multi-solid piece gets created in the first place.
+  **Real fix**: `merge_sliver_pieces`'s own acceptance check now also
+  requires `len(fused.Solids) == 1` -- a fuse that didn't actually
+  produce one genuine solid is treated the same as one that failed
+  outright (falls through to `result.extend(parts)`, keeping the
+  pieces unmerged -- always correct, just not deduplicated). This
+  preserves `meta_obj.Solids`'s own invariant (every entry is exactly
+  one irreducible native solid) instead of smuggling a disguised
+  multi-solid compound past it.
+  **Verified**: `Barrel_bottom.stp` under 8.0.1.1 now decomposes to 3
+  genuinely separate pieces (786,461,039.99 + 8.23 + 8.23 mm^3) instead
+  of 1 falsely-merged compound; the written definition becomes
+  `OR[AND[ 2 3 4 -1 ] AND[ 5 ] AND[ 5 ] ]` -- the SAME `AND[2 3 4 -1]`
+  main term 7.9.3.1 independently produces, plus the 2 real sliver
+  terms as additional OR branches. The final reported volume
+  (786,461,056.4456766) matches the exact native `BRepGProp` sum of the
+  3 real sub-solids (786,461,056.446) to printed precision. `occ` is
+  unaffected (`Gfuse_solids`'s own fallback and `merge_sliver_pieces`
+  are shared `geo`/`GEOUNED` code, not OCP-specific, but this exact
+  failure mode needs the OCCT-8.0.1-specific fuse failure to trigger at
+  all). `tests/geo` + `test_cadtocsg.py` green on both OCP 7.9.3.1 and
+  8.0.1.1 (268 passed/7 skipped each, identical, zero regressions).
+  **Dedicated `Solidos/test_models` corpus differential, run 2026-12-03,
+  under OCP 8.0.1.1 specifically (184 files excluding `Big_*`, decompose
+  + build_solid_definition, same isolated-subprocess methodology as the
+  original version-comparison scan): before vs. after this fix, applied
+  to the SAME 8.0.1.1 kernel (not a repeat of the earlier 7.9.3.1-vs-
+  8.0.1.1 comparison) -- 172/184 both `ok`, 0 status flips, and **exactly
+  2 files affected, both explained by the identical mechanism**.
+  `esfera/Barrel_bottom.stp` itself (already covered above). The second,
+  `Mixed/base_all8_to_cylinder.stp` (a long-documented, previously
+  thoroughly-verified fixture under OCP 7.9.3.1 -- see the
+  `ensure_healed`/sliver-face entry elsewhere in this file): piece count
+  32 -> 34 (+2), written definition gains exactly 2 new small OR-branch
+  terms (`AND[ -12 -42 ]`/`AND[ -30 -42 ]`) that were completely absent
+  before the fix -- the same signature as Barrel_bottom's own 2 extra
+  `AND[5]` terms, i.e. 2 real slivers that had been silently smuggled
+  into a disguised multi-solid compound and dropped from the written
+  boolean definition entirely before this fix. `m.Volume` (the sum of
+  every decomposed piece's own real native volume, computed independently
+  of the written `Definition` text) barely moves either way
+  (798949.6921558339 -> 798949.6922471403, ~9e-5 absolute, far below the
+  script's own 1e-6 *relative* flagging threshold) -- expected, since
+  that total already counted the 2 slivers' real volume whether they were
+  hidden inside the old compound or listed as separate pieces; what
+  changes is that the WRITTEN definition now actually represents them,
+  exactly the correctness gap this fix targets. No other file in the
+  184-file corpus shows any piece-count or definition-text difference at
+  all. `occ` is unaffected by this specific failure mode for the same
+  reason given above (needs the OCCT-8.0.1-specific fuse failure to
+  trigger).
+  **A real, full d1suned stochastic-volume run over the whole corpus
+  under OCP 8.0.1.1, 2026-12-03** (convert via `convert_one_ocp.py`
+  invoked with the `ocpenv_8_0_1` python, d1suned, then the usual
+  `analyze_test_models_ocp.py`-style bucket analysis -- new scripts
+  `run_all_conversions_ocp801_parallel.py`/`run_test_models_ocp801_
+  d1suned.sh`/`analyze_test_models_ocp801.py`, same pattern as the
+  existing `_ocp_`/`_occ_` ones, writing to their own
+  `runs_test_models_ocp801/` so as not to clobber the 7.9.3.1 results)
+  -- 172/184 convert (same known pre-existing failures); 235 solid-cell
+  tallies, 94.0% within 2 sigma, matching the project's own established
+  baseline exactly (same marginal files: `fwd_pipe`, `rc24`/`rrc1`/
+  `rrc4`/`rrc12`/`rrc5`, several `Torus/*`, `SCDR_solid19_solid26`;
+  `RoundCorners/shed_solid.stp` at 3.04 sigma, the same already-
+  documented MC-noise-on-a-small-cell case). **Two real anomalies
+  found, NEITHER caused by this session's `merge_sliver_pieces` fix**
+  (confirmed: the structural before/after corpus differential above
+  found 0 difference for `struct_plate2.stp`, and `Barrel_bottom.stp`'s
+  own lost-particle mechanism is investigated and explained in its own
+  entry below, not a consequence of `len(fused.Solids) == 1` itself):
+  - **`Mixed/struct_plate2.stp`: 77.02 sigma, a severe failure** (tally
+    0.63077) -- this file is already long-documented as CORRECT under
+    OCP 7.9.3.1 (0 lost particles, tally 0.99571, see its own entry
+    elsewhere in this file: "overlapping coplanar faces" follow-up,
+    2026-10-02). **Root-caused and fixed 2026-12-03 -- NOT an OCCT-8.0.1
+    kernel regression at all, per direct user correction** ("el problema
+    con el solido Mixed/struct_plate2.stp no es debido a la version de
+    OCP, es porque el solido original esta mal... La version 7.9 y 8.0
+    0 dan excatamente el mismo fichero de salida" -- confirmed exactly
+    right: 7.9.3.1 and 8.0.1.1 write byte-identical `model.mcnp` for this
+    file both before and after the fix below). See the dedicated entry
+    right after this one for the real root cause (a false-positive
+    "overlapping coplanar faces" detection introduced earlier this same
+    session, not an OCCT-version difference) and the fix.
+  - **`esfera/Barrel_bottom.stp`: 10 lost particles** -- root cause is
+    `merge_sliver_pieces`'s own pre-2026-12-03 policy of keeping a
+    failed-to-fuse sliver as its own, separately-written OR term (see
+    that function's own docstring, `geo/solid_ops.py`): a bare 2-3-face
+    sliver passed to `simple_solid_definition` as a first-class piece
+    can trigger `omit_isolated_planes` into dropping its only other
+    bounding plane, and even once guarded, still adds a physically
+    meaningless 2-plane AND-term to the cell's own boolean OR -- exactly
+    what produced the lost particles here. **Policy changed the same
+    day, per direct user instruction** ("cuando merge_sliver no es capaz
+    de fusionar las cara eliminar los sliver del solido, para que en
+    conversion entre solo 1 solido"): a sliver that cannot be eliminated
+    by fusing into its best non-sliver neighbor (no real contact at all,
+    or the fuse itself fails to produce one genuine, volume-conserving
+    solid) is now DROPPED outright rather than kept as an isolated
+    piece -- `result.append(candidate)` instead of
+    `result.extend(parts)` on fuse failure, and the final `unmatched`
+    slivers are no longer appended to the result at all. Why the sigma-
+    bucket analysis alone missed this originally: a collapsed-to-28-
+    histories tally with the lost-particle-driven huge relative error
+    statistically masks how wrong the central value is -- the separate
+    lost-particle count, not the sigma bucket, is what this project's
+    own methodology has always relied on to catch this failure class.
+    **Verified**: `Barrel_bottom.stp` under 8.0.1.1 now decomposes back
+    to a single piece (the 2 genuine 8.23 mm^3 slivers dropped, not
+    written), volume 786,461,039.99 mm^3 (matching the real main body's
+    own native volume to printed precision); real d1suned gives
+    0.99927, 0.5 sigma, 0 lost particles. `occ` is unaffected (needs the
+    OCCT-8.0.1-specific fuse failure to trigger at all). Full suites
+    green on both OCP versions (ocp 7.9.3.1: 211 passed/14 skipped, ocp
+    8.0.1.1: 211 passed/14 skipped) and `occ` (268 passed/7 skipped).
+
+- **`Mixed/struct_plate2.stp`'s own 77-sigma failure (bucket above) was
+  never an OCCT-version difference -- a false-positive "overlapping
+  coplanar faces" detection, introduced earlier the same session by an
+  OCP>=8.0 compatibility shim that violated this project's own
+  established fallback pattern, root-caused and fixed 2026-12-03.**
+  Per direct, explicit user correction after I had wrongly filed this as
+  an "OCCT-8.0.1 kernel regression": "el problema... no es debido a la
+  version de OCP, es porque el solido original esta mal. Tiene una cara
+  sliver que no tendría que existir en el solido original. La version
+  7.9 y 8.0 dan excatamente el mismo fichero de salida" -- confirmed
+  exactly right by a `git worktree`-based bisection across all 42
+  commits between the last known-good commit and HEAD (every one gives
+  the correct result) plus a file-by-file isolation of this session's
+  own uncommitted changes: the regression was never committed, and both
+  OCP versions genuinely write byte-identical `model.mcnp` for this
+  file, both before and after the fix.
+  **Root cause**: earlier the same session, as part of the OCP>=8.0
+  compatibility work (see the "OCP >= 8.0 compatibility added" entry
+  above), `geo/ocp/topology.py`'s own `GFace.is_part_of_domain`/
+  per-face classification helper had its `BRepTopAdaptor_FClass2d`
+  import swapped to `IntTools_FClass2d` UNCONDITIONALLY for every OCP
+  version -- contradicting the established pattern used everywhere else
+  in this same compatibility pass (`_native_utils.py`'s own `try: <old
+  API> except ImportError: <new API>`), which only falls back to the
+  new class when the old one genuinely isn't available (OCP>=8.0).
+  Under OCP 7.9.3.1, where `BRepTopAdaptor_FClass2d` IS available, this
+  made every 2D point-in-face classification in the whole package use
+  the wrong (but normally equivalent) class for no reason. For
+  `struct_plate2.stp` specifically, it isn't equivalent:
+  `IntTools_FClass2d` and `BRepTopAdaptor_FClass2d` genuinely disagree
+  on one real boundary-adjacent probe point of this solid's own face11/
+  face12 pair (confirmed via a direct point-by-point comparison of both
+  classifiers on the exact real faces) -- `BRepTopAdaptor_FClass2d`
+  reports `TopAbs_OUT`, `IntTools_FClass2d` reports `TopAbs_ON`; a
+  tolerance sweep from 1e-7 down to 1e-14 confirmed this is not a
+  tunable-tolerance artifact (`IntTools_FClass2d` stays at `TopAbs_ON`
+  throughout, only ever flipping to `TopAbs_IN` -- never `TopAbs_OUT` --
+  at exactly `tol=0.0`): a genuine, small algorithmic difference between
+  the two OCCT classifier implementations, not a precision issue.
+  This single flipped probe made `geo/solid_defects.py::
+  find_overlapping_coplanar_faces`'s own containment check (which
+  treats both `TopAbs_IN` and `TopAbs_ON` as "inside", via
+  `is_part_of_domain`) report a FALSE POSITIVE "overlapping coplanar
+  faces" defect for a face pair that is genuinely NOT overlapping --
+  confirmed directly: clean HEAD's own `find_overlapping_coplanar_faces`
+  finds ZERO such pairs for this file. The resulting, unnecessary
+  `Gtrim_overlapping_coplanar_faces` repair then left 4 faces with a
+  native `Orientation` flag that disagreed with `gen_plane`'s own
+  standard sign convention (`-face.Surface.Axis` for `Forward`,
+  unchanged for `Reversed` -- confirmed NOT buggy itself), so
+  `cell_definition.py`'s basic-Plane branch wrote 4 wrong-signed terms
+  into the boolean cell definition, excluding virtually all real
+  material (confirmed via a direct Monte Carlo ground-truth check: the
+  written cell agreed with a confirmed-true-material interior point on
+  0% of samples before the fix).
+  **Fix, two parts**: (1) `geo/ocp/topology.py` restores
+  `BRepTopAdaptor_FClass2d` as the preferred import, matching the
+  project's own established pattern, with `IntTools_FClass2d` only as
+  the `ImportError` fallback under genuine OCP>=8.0 -- this alone fixes
+  OCP 7.9.3.1, which has the old class available again. (2) For OCP>=8.0
+  (where `BRepTopAdaptor_FClass2d` is genuinely unavailable and the
+  `IntTools_FClass2d` fallback is unavoidable), a new
+  `GFace.is_strictly_inside_domain(u, v)` method (both `geo/ocp/
+  topology.py` and, for engine-consistency/duck-typing, `geo/occ/
+  topology.py`) requires `TopAbs_IN` strictly, excluding `TopAbs_ON`;
+  `solid_defects.py::_face_boundary_inside_domain`'s own containment
+  probe now calls this instead of `is_part_of_domain` -- confirmed via
+  the tolerance sweep above that excluding `ON` correctly rejects the
+  false containment match under either classifier choice, since the
+  real probe never flips to `TopAbs_OUT` under `IntTools_FClass2d` at
+  any usable tolerance.
+  **Verified**: a bisection oracle (loads the file with
+  `Options(meta_surfaces=False)`, parses the written MCNP plane cards +
+  cell-1 boolean expression directly from text, and checks a confirmed-
+  interior point of the TRUE solid against it) reports `GOOD` under
+  both OCP 7.9.3.1 and 8.0.1.1. A real d1suned run on the fixed output
+  matches the exact historically-documented-correct tally bit for bit
+  (0.99571 +/-0.59%, 0.7 sigma, 0 lost particles, SD4 matching the true
+  CAD volume -- the same numbers as the 2026-10-02 "overlapping coplanar
+  faces" follow-up entry). Full `tests/geo` + `test_cadtocsg.py` green
+  on all 3 environments (ocp 7.9.3.1: 211 passed/14 skipped, ocp
+  8.0.1.1: 211 passed/14 skipped, occ: 268 passed/7 skipped). A
+  184-file `Solidos/test_models` corpus differential against the true
+  pre-session baseline (both OCP versions, decompose +
+  build_solid_definition, isolated-subprocess methodology) -- combined
+  with the `merge_sliver_pieces` drop-sliver policy change above, run
+  together since both were uncommitted at the same time -- finds
+  **exactly 3 files affected in the whole corpus, on either OCP
+  version, and nothing else**: `struct_plate2.stp` itself (piece count
+  1 -> 3, definition text changed -- this fix), `esfera/Barrel_bottom.
+  stp` (volume shifts ~1.6e-5 relative, definition text changed -- the
+  `merge_sliver_pieces` fix above), and `Mixed/base_all8_to_cylinder.
+  stp` (volume shifts ~1.2e-5 relative, same piece count and definition
+  text -- also the `merge_sliver_pieces` fix, a long-documented fixture
+  elsewhere in this file). All 3 are independently verified correct via
+  real d1suned checks; no other file in the corpus shows any
+  piece-count, volume, or definition-text difference on either OCP
+  version.
+  **A real, full d1suned stochastic-volume re-run over the whole
+  `Solidos/test_models` corpus under OCP 8.0.1.1, 2026-12-03** (same
+  `run_all_conversions_ocp801_parallel.py` / `run_test_models_ocp801_
+  d1suned.sh` / `analyze_test_models_ocp801.py` pipeline as the earlier,
+  pre-fix run quoted in the bucket above): 172/184 convert (same known
+  pre-existing failures); 235 solid-cell tallies, **94.5% within 2
+  sigma**, exactly **2 beyond 3 sigma -- `Complex_cell/
+  modelcell_cut1_1.stp` (3.30 sigma) and `RoundCorners/shed_solid.stp`
+  (3.04 sigma)**, both already long-documented, pre-existing,
+  MC-noise-level cases unrelated to either of today's fixes -- and **0
+  lost particles across all 184 files**. Neither `struct_plate2.stp`
+  nor `Barrel_bottom.stp` appears in the marginal or failing buckets at
+  all any more -- both land cleanly within 2 sigma, closing out the
+  "two real anomalies" the earlier full-corpus run (quoted just above)
+  had found, confirming both fixes hold at the real, full-corpus
+  d1suned level, not just the structural differential and single-file
+  oracle/d1suned checks.
+
 - **"Sewing composite surface" initiative, branch `sewing-composite-surface`,
   started 2026-10-24, closed out 2026-10-26.** Builds a composite
   meta-surface's own cutting-tool shell (used by `generic_split` as a

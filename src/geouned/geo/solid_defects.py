@@ -436,22 +436,37 @@ def _same_infinite_plane(plane_a, plane_b, offset_tol: float) -> bool:
 
 def _face_boundary_inside_domain(small, large) -> bool:
     """True if `small`'s own CenterOfMass and every outer-wire edge
-    midpoint, projected onto `large`'s own surface, fall inside
-    `large`'s trimmed 2D domain -- i.e. `small` is a self-contained
-    patch sitting entirely within the region `large`'s own face already
-    claims, not merely touching or partially overlapping it.
+    midpoint, projected onto `large`'s own surface, fall STRICTLY
+    inside `large`'s trimmed 2D domain -- i.e. `small` is a
+    self-contained patch sitting entirely within the region `large`'s
+    own face already claims, not merely touching or partially
+    overlapping it.
+
+    Uses `GFace.is_strictly_inside_domain` (a point classified exactly
+    ON the boundary does NOT count), not the looser `is_part_of_domain`
+    -- confirmed live, 2026-12-03, `Mixed/struct_plate2.stp` under the
+    OCP>=8.0 `IntTools_FClass2d` fallback (see that method's own
+    docstring): one of `small`'s own edge-midpoint probes lands exactly
+    on `large`'s boundary, which `is_part_of_domain`'s "IN or ON" rule
+    accepted as contained even though the two faces are genuinely just
+    edge-adjacent (not nested) -- a false-positive "overlapping coplanar
+    faces" detection that triggered an unnecessary, topology-corrupting
+    repair. A probe landing exactly ON the boundary is evidence AGAINST
+    strict interior containment, not for it; the genuine edge-adjacent
+    case is `Gtrim_overlapping_coplanar_faces`'s own separate
+    `_shared_edges`-based sub-case, not this detector's job to flag.
 
     Duck-typed on `GFace.CenterOfMass` / `.outer_wire()` / `GEdge.
     ParameterRange` / `.value_at` / `GFace.Surface.parameter` /
-    `GFace.is_part_of_domain` -- identical across all 3 engines, no
-    native calls of its own."""
+    `GFace.is_strictly_inside_domain` -- identical across both engines,
+    no native calls of its own."""
     probes = [small.CenterOfMass]
     for edge in small.outer_wire().Edges:
         p0, p1 = edge.ParameterRange
         probes.append(edge.value_at(0.5 * (p0 + p1)))
     for point in probes:
         u, v = large.Surface.parameter(point)
-        if not large.is_part_of_domain(u, v):
+        if not large.is_strictly_inside_domain(u, v):
             return False
     return True
 
@@ -481,7 +496,7 @@ def find_overlapping_coplanar_faces(solid, rel_tol: float = DEFAULT_SLIVER_EDGE_
     empty list if none found (including when `solid.BoundBox.
     DiagonalLength <= 0`). Duck-typed on `GSolid.Faces` / `GFace`
     (`.Surface` a `GPlane`, `.Area`, `.CenterOfMass`, `.outer_wire()`,
-    `.is_part_of_domain`) -- identical across all 3 engines, no native
+    `.is_strictly_inside_domain`) -- identical across both engines, no native
     calls of its own."""
     diag = solid.BoundBox.DiagonalLength
     if diag <= 0.0:

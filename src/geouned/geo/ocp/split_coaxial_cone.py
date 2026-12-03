@@ -32,7 +32,6 @@ from OCP.ShapeAnalysis import ShapeAnalysis_Surface
 from OCP.TopAbs import TopAbs_FACE
 from OCP.TopExp import TopExp_Explorer
 from OCP.TopoDS import TopoDS
-from OCP.TopTools import TopTools_ListOfShape
 from .. import STRICT_EXCEPTIONS, STRICT_LEVEL_CANDIDATE
 from ..vector_geometry import GVector
 from ..surface_geometry import (
@@ -42,7 +41,7 @@ from ..surface_geometry import (
     is_same_cylinder_surface,
 )
 from .topology import GCone, GCylinder, GFace, GSolid
-from ._native_utils import to_native_vector
+from ._native_utils import TopTools_ListOfShape, to_native_vector
 from .primitives import Gmake_shell, Gmake_solid
 from ..constants import COAXIAL_RETRY, NUMERIC_DOUBLE_TOL, UV_PROJECTION_TOL
 from ..volume_utils import volume_within

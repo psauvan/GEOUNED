@@ -48,8 +48,19 @@ from OCP.GeomLProp import GeomLProp_SLProps
 from OCP.gp import gp_Ax3, gp_Dir, gp_Dir2d, gp_Pnt, gp_Pnt2d, gp_Vec2d
 from OCP.ShapeAnalysis import ShapeAnalysis_Surface
 from OCP.ShapeFix import ShapeFix_Face
-from OCP.TColgp import TColgp_HArray1OfPnt2d
-from OCP.TColStd import TColStd_HArray1OfReal
+
+try:
+    # OCP < 8.0: these templated array/handle classes live in their own
+    # per-type modules.
+    from OCP.TColgp import TColgp_HArray1OfPnt2d
+    from OCP.TColStd import TColStd_HArray1OfReal
+except ImportError:
+    # OCP >= 8.0: the same classes were consolidated into one generic
+    # OCP.collections module under new names (TColgp_HArray1OfPnt2d ->
+    # HArray1_gp_Pnt2d, TColStd_HArray1OfReal -> HArray1_double) -- same
+    # constructor/SetValue/Value/Length API, confirmed directly.
+    from OCP.collections import HArray1_gp_Pnt2d as TColgp_HArray1OfPnt2d
+    from OCP.collections import HArray1_double as TColStd_HArray1OfReal
 from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
 from OCP.TopExp import TopExp, TopExp_Explorer
 from OCP.TopoDS import TopoDS
@@ -80,8 +91,11 @@ def _edges_of(face) -> list:
 def _face_diagonal(face) -> float:
     box = Bnd_Box()
     BRepBndLib.Add_s(face, box)
-    xmin, ymin, zmin, xmax, ymax, zmax = box.Get()
-    return float(((xmax - xmin) ** 2 + (ymax - ymin) ** 2 + (zmax - zmin) ** 2) ** 0.5)
+    # CornerMin()/CornerMax() (not Get()) -- OCP >= 8.0 changed Get()'s
+    # own return type to an unregistered C++ struct pybind11 can't
+    # convert, but these two stayed plain gp_Pnt on both versions.
+    pmin, pmax = box.CornerMin(), box.CornerMax()
+    return float(((pmax.X() - pmin.X()) ** 2 + (pmax.Y() - pmin.Y()) ** 2 + (pmax.Z() - pmin.Z()) ** 2) ** 0.5)
 
 
 def _sample_face(face, n: int = 15):

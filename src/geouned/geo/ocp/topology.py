@@ -30,7 +30,32 @@ from OCP.BRepClass3d import BRepClass3d_SolidClassifier
 from OCP.BRepExtrema import BRepExtrema_DistShapeShape
 from OCP.BRepMesh import BRepMesh_IncrementalMesh
 from OCP.BRepTools import BRepTools
-from OCP.BRepTopAdaptor import BRepTopAdaptor_FClass2d
+
+try:
+    # OCP < 8.0: 2D point-in-face classification lives here.
+    from OCP.BRepTopAdaptor import BRepTopAdaptor_FClass2d as _FClass2d
+except ImportError:
+    # OCP >= 8.0: BRepTopAdaptor_FClass2d is no longer bound; its real
+    # OCCT replacement, IntTools_FClass2d, has the identical (face, tol)
+    # constructor + .Perform(gp_Pnt2d) API -- EXCEPT for one confirmed
+    # real difference: for a point that sits right at a face's own
+    # trimmed-domain boundary (within POINT_CLASSIFY_TOL), the two
+    # classes can disagree (BRepTopAdaptor_FClass2d: TopAbs_OUT,
+    # IntTools_FClass2d: TopAbs_ON) -- confirmed live, 2026-12-03,
+    # Mixed/struct_plate2.stp: this flipped `find_overlapping_coplanar_
+    # faces`'s own containment probe at exactly one boundary-adjacent
+    # point, producing a FALSE POSITIVE "overlapping coplanar faces"
+    # detection for a real, non-overlapping face pair -- the resulting,
+    # unnecessary `Gtrim_overlapping_coplanar_faces` repair then left
+    # the solid with 4 faces whose native Orientation flag disagreed
+    # with `gen_plane`'s own standard convention, writing a boolean cell
+    # definition that excluded virtually all real material (confirmed
+    # via a direct Monte Carlo ground-truth check). Both classes are
+    # tried here (BRepTopAdaptor_FClass2d first) rather than switching
+    # outright, matching every other OCP>=8.0 compatibility shim in this
+    # package -- `IntTools_FClass2d` is the one genuinely OCP>=8.0-only
+    # name, not a universally equivalent replacement.
+    from OCP.IntTools import IntTools_FClass2d as _FClass2d
 from OCP.GeomAbs import (
     GeomAbs_BSplineCurve,
     GeomAbs_Circle,
@@ -895,8 +920,20 @@ class GFace:
         return _project_point_on_surface(point, surf)
 
     def is_part_of_domain(self, u: float, v: float) -> bool:
-        classifier = BRepTopAdaptor_FClass2d(self.__native__, POINT_CLASSIFY_TOL)
+        classifier = _FClass2d(self.__native__, POINT_CLASSIFY_TOL)
         return classifier.Perform(gp_Pnt2d(u, v)) != 1  # != TopAbs_OUT
+
+    def is_strictly_inside_domain(self, u: float, v: float) -> bool:
+        """Like `is_part_of_domain`, but a point classified exactly ON
+        the trimmed boundary does NOT count -- needed by
+        `solid_defects._face_boundary_inside_domain`'s own "is this
+        patch entirely, strictly interior to that other face" test,
+        which `IntTools_FClass2d`'s own ON-vs-OUT boundary convention
+        (see `_FClass2d`'s own import-fallback comment above) can
+        otherwise answer differently than `BRepTopAdaptor_FClass2d`
+        would have for the exact same point."""
+        classifier = _FClass2d(self.__native__, POINT_CLASSIFY_TOL)
+        return classifier.Perform(gp_Pnt2d(u, v)) == 0  # == TopAbs_IN
 
     def tessellate(self, tolerance: float, reset: bool = False) -> list[GVector]:
         if reset:
@@ -1084,8 +1121,12 @@ class GSolid:
             BRepBndLib.AddOptimal_s(self.__native__, box)
         else:
             BRepBndLib.Add_s(self.__native__, box)
-        xmin, ymin, zmin, xmax, ymax, zmax = box.Get()
-        return GBoundBox(xmin, ymin, zmin, xmax, ymax, zmax)
+        # CornerMin()/CornerMax() (not Get()) -- OCP >= 8.0 changed
+        # Get()'s own return type to an unregistered C++ struct
+        # pybind11 can't convert, but these two stayed plain gp_Pnt on
+        # both versions.
+        pmin, pmax = box.CornerMin(), box.CornerMax()
+        return GBoundBox(pmin.X(), pmin.Y(), pmin.Z(), pmax.X(), pmax.Y(), pmax.Z())
 
     def center_of_mass(self) -> GVector:
         return _to_gvector(_volume_props(self.__native__).CentreOfMass())
@@ -1111,7 +1152,7 @@ class GSolid:
             umin, umax, vmin, vmax = BRepTools.UVBounds_s(face)
             u = 0.5 * (umin + umax)
             v = 0.5 * (vmin + vmax)
-            classifier2d = BRepTopAdaptor_FClass2d(face, POINT_CLASSIFY_TOL)
+            classifier2d = _FClass2d(face, POINT_CLASSIFY_TOL)
             if classifier2d.Perform(gp_Pnt2d(u, v)) != 1:  # inside the trimmed domain
                 surf = BRep_Tool.Surface_s(face)
                 props = GeomLProp_SLProps(surf, u, v, 1, GEOM_PROP_TOL)

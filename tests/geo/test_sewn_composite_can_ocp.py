@@ -39,8 +39,8 @@ if os.environ.get("GEOUNED_CAD_ENGINE", "occ").strip().lower() != "ocp":
 from OCP.BRep import BRep_Tool
 from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
 from OCP.TopExp import TopExp, TopExp_Explorer
-from OCP.TopTools import TopTools_IndexedDataMapOfShapeListOfShape
 from OCP.TopoDS import TopoDS
+from geouned.geo.ocp._native_utils import TopTools_IndexedDataMapOfShapeListOfShape
 
 from geouned.geo import (
     GCone,
