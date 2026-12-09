@@ -17,6 +17,57 @@ def engine_label() -> str:
     return _ENGINE_LABELS.get(CAD_ENGINE, CAD_ENGINE)
 
 
+def _format_fixed(value: float, fmt: str) -> str:
+    """Format `value` with the fixed-point spec `fmt` (e.g. "18.15f"),
+    reducing the decimal precision -- never the sign or the integer part --
+    so the output never exceeds the spec's own nominal width.
+
+    Python's width field in a format spec is only a minimum pad, never a
+    cap: "{:18.15f}" always prints exactly 15 decimal digits regardless of
+    how many digits precede the point, so a value whose integer part is
+    large (as a GQ surface's own linear/constant coefficients can be, since
+    they scale with the square of the model's own absolute position) can
+    silently overflow the intended width by 10+ characters. Past the
+    ~15-17 significant digits a double actually holds, those extra decimal
+    digits are rounding noise anyway, so trimming them via correctly
+    rounded formatting -- never by slicing the string -- shortens the
+    output without making the value any less correct. Any non fixed-point
+    spec (e.g. scientific "e") is left untouched: its length is already
+    bounded regardless of magnitude.
+    """
+    if not fmt or fmt[-1] not in "fF":
+        return format(value, fmt)
+
+    width_str, _, precision_str = fmt[:-1].partition(".")
+    width = int(width_str) if width_str else 0
+    precision = int(precision_str) if precision_str else 6
+
+    integer_digits = len(str(int(abs(value))))
+    sign_width = 1 if value < 0 else 0
+    non_decimal_width = integer_digits + sign_width + 1  # +1 for the decimal point
+    actual_precision = max(0, min(precision, width - non_decimal_width))
+
+    return format(value, f"{width}.{actual_precision}f")
+
+
+def _format_gq_coeffs(Q, numeric_format) -> tuple:
+    """Pre-format a 10-element GQ coefficient tuple (see utils/q_form.py)
+    into display strings, bounding each one to its own configured format's
+    nominal width (see `_format_fixed`)."""
+    return (
+        _format_fixed(Q[0], numeric_format.GQ_1to6),
+        _format_fixed(Q[1], numeric_format.GQ_1to6),
+        _format_fixed(Q[2], numeric_format.GQ_1to6),
+        _format_fixed(Q[3], numeric_format.GQ_1to6),
+        _format_fixed(Q[4], numeric_format.GQ_1to6),
+        _format_fixed(Q[5], numeric_format.GQ_1to6),
+        _format_fixed(Q[6], numeric_format.GQ_7to9),
+        _format_fixed(Q[7], numeric_format.GQ_7to9),
+        _format_fixed(Q[8], numeric_format.GQ_7to9),
+        _format_fixed(Q[9], numeric_format.GQ_10),
+    )
+
+
 class CardLine:
     def __init__(self, card, linesize=80, tabspace=6, fmt=""):
         self.str = card + " "
@@ -297,16 +348,14 @@ def mcnp_surface(id, Type, surf, options, tolerances, numeric_format):
         else:
             # Is not still working fine
             Q = q_form.q_form_cyl(Dir, Pos, rad)
+            v = _format_gq_coeffs(Q, numeric_format)
             mcnp_def = """\
-{:<6d} GQ  {v[0]:{aTof}} {v[1]:{aTof}} {v[2]:{aTof}}
-          {v[3]:{aTof}} {v[4]:{aTof}} {v[5]:{aTof}}
-          {v[6]:{gToi}} {v[7]:{gToi}} {v[8]:{gToi}}
-          {v[9]:{j}} """.format(
+{:<6d} GQ  {v[0]} {v[1]} {v[2]}
+          {v[3]} {v[4]} {v[5]}
+          {v[6]} {v[7]} {v[8]}
+          {v[9]} """.format(
                 id,
-                v=Q,
-                aTof=numeric_format.GQ_1to6,
-                gToi=numeric_format.GQ_7to9,
-                j=numeric_format.GQ_10,
+                v=v,
             )
 
         # Si se quiere rcc en vez de Q form
@@ -331,16 +380,14 @@ def mcnp_surface(id, Type, surf, options, tolerances, numeric_format):
         majorRad = surf.MajorRadius * 0.1
         minorRad = surf.MinorRadius * 0.1
         Q = q_form.q_form_elliptic_cyl(surf.MajorAxis, surf.MinorAxis, Pos, majorRad, minorRad)
+        v = _format_gq_coeffs(Q, numeric_format)
         mcnp_def = """\
-{:<6d} GQ  {v[0]:{aTof}} {v[1]:{aTof}} {v[2]:{aTof}}
-          {v[3]:{aTof}} {v[4]:{aTof}} {v[5]:{aTof}}
-          {v[6]:{gToi}} {v[7]:{gToi}} {v[8]:{gToi}}
-          {v[9]:{j}} """.format(
+{:<6d} GQ  {v[0]} {v[1]} {v[2]}
+          {v[3]} {v[4]} {v[5]}
+          {v[6]} {v[7]} {v[8]}
+          {v[9]} """.format(
             id,
-            v=Q,
-            aTof=numeric_format.GQ_1to6,
-            gToi=numeric_format.GQ_7to9,
-            j=numeric_format.GQ_10,
+            v=v,
         )
 
     elif Type == "ConeOnly":
@@ -425,16 +472,14 @@ def mcnp_surface(id, Type, surf, options, tolerances, numeric_format):
                 )
         else:
             Q = q_form.q_form_cone(Dir, Apex, tan)
+            v = _format_gq_coeffs(Q, numeric_format)
             mcnp_def = """\
-{:<6d} GQ  {v[0]:{aTof}} {v[1]:{aTof}} {v[2]:{aTof}}
-          {v[3]:{aTof}} {v[4]:{aTof}} {v[5]:{aTof}}
-          {v[6]:{gToi}} {v[7]:{gToi}} {v[8]:{gToi}}
-          {v[9]:{j}} """.format(
+{:<6d} GQ  {v[0]} {v[1]} {v[2]}
+          {v[3]} {v[4]} {v[5]}
+          {v[6]} {v[7]} {v[8]}
+          {v[9]} """.format(
                 id,
-                v=Q,
-                aTof=numeric_format.GQ_1to6,
-                gToi=numeric_format.GQ_7to9,
-                j=numeric_format.GQ_10,
+                v=v,
             )
 
     elif Type == "SphereOnly":
@@ -590,12 +635,7 @@ def open_mc_surface(Type, surf, tolerances, numeric_format, out_xml=True, quadri
             if out_xml:
                 omc_surf = "quadric"
                 Q = q_form.q_form_cyl(Dir, pos, Rad)
-                coeffs = "{v[0]:{aTof}} {v[1]:{aTof}} {v[2]:{aTof}} {v[3]:{aTof}} {v[4]:{aTof}} {v[5]:{aTof}} {v[6]:{gToi}} {v[7]:{gToi}} {v[8]:{gToi}} {v[9]:{j}}".format(
-                    v=Q,
-                    aTof=numeric_format.GQ_1to6,
-                    gToi=numeric_format.GQ_7to9,
-                    j=numeric_format.GQ_10,
-                )
+                coeffs = " ".join(_format_gq_coeffs(Q, numeric_format))
             else:
                 if quadricForm:
                     omc_surf = "Quadric"
@@ -621,12 +661,7 @@ def open_mc_surface(Type, surf, tolerances, numeric_format, out_xml=True, quadri
         Q = q_form.q_form_elliptic_cyl(surf.MajorAxis, surf.MinorAxis, pos, majorRad, minorRad)
         if out_xml:
             omc_surf = "quadric"
-            coeffs = "{v[0]:{aTof}} {v[1]:{aTof}} {v[2]:{aTof}} {v[3]:{aTof}} {v[4]:{aTof}} {v[5]:{aTof}} {v[6]:{gToi}} {v[7]:{gToi}} {v[8]:{gToi}} {v[9]:{j}}".format(
-                v=Q,
-                aTof=numeric_format.GQ_1to6,
-                gToi=numeric_format.GQ_7to9,
-                j=numeric_format.GQ_10,
-            )
+            coeffs = " ".join(_format_gq_coeffs(Q, numeric_format))
         else:
             omc_surf = "Quadric"
             coeffs = "a={v[0]},b={v[1]},c={v[2]},d={v[3]},e={v[4]},f={v[5]},g={v[6]},h={v[7]},j={v[8]},k={v[9]}".format(v=Q)
@@ -691,12 +726,7 @@ def open_mc_surface(Type, surf, tolerances, numeric_format, out_xml=True, quadri
             if out_xml:
                 omc_surf = "quadric"
                 Q = q_form.q_form_cone(Dir, Apex, tan)
-                coeffs = "{v[0]:{aTof}} {v[1]:{aTof}} {v[2]:{aTof}} {v[3]:{aTof}} {v[4]:{aTof}} {v[5]:{aTof}} {v[6]:{gToi}} {v[7]:{gToi}} {v[8]:{gToi}} {v[9]:{j}}".format(
-                    v=Q,
-                    aTof=numeric_format.GQ_1to6,
-                    gToi=numeric_format.GQ_7to9,
-                    j=numeric_format.GQ_10,
-                )
+                coeffs = " ".join(_format_gq_coeffs(Q, numeric_format))
             else:
                 if quadricForm:
                     omc_surf = "Quadric"
@@ -811,16 +841,14 @@ def serpent_surface(id, Type, surf, options, tolerance, numeric_format):
         else:
             # Is not still working fine
             Q = q_form.q_form_cyl(Dir, Pos, rad)
+            v = _format_gq_coeffs(Q, numeric_format)
             serpent_def = """\
-surf quadratic  {v[0]:{aTof}} {v[1]:{aTof}} {v[2]:{aTof}}
-          {v[3]:{aTof}} {v[4]:{aTof}} {v[5]:{aTof}}
-          {v[6]:{gToi}} {v[7]:{gToi}} {v[8]:{gToi}}
-          {v[9]:{j}} """.format(
+surf quadratic  {v[0]} {v[1]} {v[2]}
+          {v[3]} {v[4]} {v[5]}
+          {v[6]} {v[7]} {v[8]}
+          {v[9]} """.format(
                 id,
-                v=Q,
-                aTof=numeric_format.GQ_1to6,
-                gToi=numeric_format.GQ_7to9,
-                j=numeric_format.GQ_10,
+                v=v,
             )
 
     elif Type == "EllipticCylinderOnly":
@@ -828,16 +856,14 @@ surf quadratic  {v[0]:{aTof}} {v[1]:{aTof}} {v[2]:{aTof}}
         majorRad = surf.MajorRadius * 0.1
         minorRad = surf.MinorRadius * 0.1
         Q = q_form.q_form_elliptic_cyl(surf.MajorAxis, surf.MinorAxis, Pos, majorRad, minorRad)
+        v = _format_gq_coeffs(Q, numeric_format)
         serpent_def = """\
-surf quadratic  {v[0]:{aTof}} {v[1]:{aTof}} {v[2]:{aTof}}
-          {v[3]:{aTof}} {v[4]:{aTof}} {v[5]:{aTof}}
-          {v[6]:{gToi}} {v[7]:{gToi}} {v[8]:{gToi}}
-          {v[9]:{j}} """.format(
+surf quadratic  {v[0]} {v[1]} {v[2]}
+          {v[3]} {v[4]} {v[5]}
+          {v[6]} {v[7]} {v[8]}
+          {v[9]} """.format(
             id,
-            v=Q,
-            aTof=numeric_format.GQ_1to6,
-            gToi=numeric_format.GQ_7to9,
-            j=numeric_format.GQ_10,
+            v=v,
         )
 
     elif Type == "ConeOnly":
@@ -994,16 +1020,14 @@ def phits_surface(id, Type, surf, options, tolerance, numeric_format):
         else:
             # Is not still working fine
             Q = q_form.q_form_cyl(Dir, Pos, rad)
+            v = _format_gq_coeffs(Q, numeric_format)
             phits_def = """\
-{:<6d} GQ  {v[0]:{aTof}} {v[1]:{aTof}} {v[2]:{aTof}}
-          {v[3]:{aTof}} {v[4]:{aTof}} {v[5]:{aTof}}
-          {v[6]:{gToi}} {v[7]:{gToi}} {v[8]:{gToi}}
-          {v[9]:{j}} """.format(
+{:<6d} GQ  {v[0]} {v[1]} {v[2]}
+          {v[3]} {v[4]} {v[5]}
+          {v[6]} {v[7]} {v[8]}
+          {v[9]} """.format(
                 id,
-                v=Q,
-                aTof=numeric_format.GQ_1to6,
-                gToi=numeric_format.GQ_7to9,
-                j=numeric_format.GQ_10,
+                v=v,
             )
 
         # Si se quiere rcc en vez de Q form
@@ -1023,16 +1047,14 @@ def phits_surface(id, Type, surf, options, tolerance, numeric_format):
         majorRad = surf.MajorRadius * 0.1
         minorRad = surf.MinorRadius * 0.1
         Q = q_form.q_form_elliptic_cyl(surf.MajorAxis, surf.MinorAxis, Pos, majorRad, minorRad)
+        v = _format_gq_coeffs(Q, numeric_format)
         phits_def = """\
-{:<6d} GQ  {v[0]:{aTof}} {v[1]:{aTof}} {v[2]:{aTof}}
-          {v[3]:{aTof}} {v[4]:{aTof}} {v[5]:{aTof}}
-          {v[6]:{gToi}} {v[7]:{gToi}} {v[8]:{gToi}}
-          {v[9]:{j}} """.format(
+{:<6d} GQ  {v[0]} {v[1]} {v[2]}
+          {v[3]} {v[4]} {v[5]}
+          {v[6]} {v[7]} {v[8]}
+          {v[9]} """.format(
             id,
-            v=Q,
-            aTof=numeric_format.GQ_1to6,
-            gToi=numeric_format.GQ_7to9,
-            j=numeric_format.GQ_10,
+            v=v,
         )
 
     elif Type == "ConeOnly":
@@ -1117,16 +1139,14 @@ def phits_surface(id, Type, surf, options, tolerance, numeric_format):
                 )
         else:
             Q = q_form.q_form_cone(Dir, Apex, tan)
+            v = _format_gq_coeffs(Q, numeric_format)
             phits_def = """\
-{:<6d} GQ  {v[0]:{aTof}} {v[1]:{aTof}} {v[2]:{aTof}}
-          {v[3]:{aTof}} {v[4]:{aTof}} {v[5]:{aTof}}
-          {v[6]:{gToi}} {v[7]:{gToi}} {v[8]:{gToi}}
-          {v[9]:{j}} """.format(
+{:<6d} GQ  {v[0]} {v[1]} {v[2]}
+          {v[3]} {v[4]} {v[5]}
+          {v[6]} {v[7]} {v[8]}
+          {v[9]} """.format(
                 id,
-                v=Q,
-                aTof=numeric_format.GQ_1to6,
-                gToi=numeric_format.GQ_7to9,
-                j=numeric_format.GQ_10,
+                v=v,
             )
 
     elif Type == "SphereOnly":
