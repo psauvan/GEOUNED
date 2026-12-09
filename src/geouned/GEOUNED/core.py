@@ -238,12 +238,12 @@ class CadToCsg:
     @classmethod
     def from_json(cls, filename: str):
         """Creates a CadToCsg instance, runs CadToCsg.load_Step_file(), runs
-        CadToCsg.start() and returns the instance. Populating the arguments for
+        CadToCsg.run() and returns the instance. Populating the arguments for
         the methods that are run by looking for keys with the same name as the
-        method in the JSON file. For example CadToCsg.start() accepts arguments
+        method in the JSON file. For example CadToCsg.run() accepts arguments
         for Options, Tolerance, Settings and NumericFormat and can be populated
-        from matching key names in the JSON. If export_to_csg key is present
-        then this method also runs CadToCsg.export_to_csg() on the instance.
+        from matching key names in the JSON. If export_csg key is present
+        then this method also runs CadToCsg.export_csg() on the instance.
 
         Args:
             filename str: The filename of the config file.

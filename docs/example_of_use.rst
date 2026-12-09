@@ -55,7 +55,7 @@ of the code there is an explanation of the parameters used.
 
     geo = geouned.CadToCsg(settings=settings)
     geo.load_step_file(filename=f"Geometry/model.stp")  # Path to the STEP file
-    geo.start()
+    geo.run()
     print("Start exporting")
     geo.export_csg(
         geometryName="My model",  # Name of the model to appear in the MCNP file

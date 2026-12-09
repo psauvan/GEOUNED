@@ -5,7 +5,7 @@ The main class is ``CadToCsg()`` which converts CAD geometry to Constructive Sol
 There are many arguments that can be passed into the ``CadToCsg()`` class which are documented in the `Python API reference section <../python_api.html>`_ of the documentation.
 
 
-If you have install GEOUNED and FreeCAD into your system Python then you can simply run a .py script with Python.
+If you have installed GEOUNED and one of its CAD engines (OCP or pythonocc-core, see :ref:`cad-engines` in the developer guide) into your system Python then you can simply run a .py script with Python.
 The most minimal use case below shows GEOUNED being imported and the CadToCsg being used to convert a STEP CAD file called 'cuboid.stp' into a vanity of CSG format. 
 The example makes use of default  attributes.
 
@@ -14,8 +14,12 @@ The example makes use of default  attributes.
     import geouned
     geo = geouned.CadToCsg()
     geo.load_step_file(filename='cuboid.stp')
-    geo.start()
+    geo.run()
     geo.export_csg()
+
+.. warning:: This method used to be called ``start()``. It has been renamed to
+    ``run()`` -- update any existing script that still calls ``geo.start()``, it
+    no longer exists.
 
 Users can change :meth:`geouned.Options`, :meth:`geouned.Settings`, :meth:`geouned.Tolerances` and :meth:`geouned.NumericFormat` to suit the conversion desired.
 The following example shows a usage with every attributes specified.
@@ -104,7 +108,7 @@ The following example shows a usage with every attributes specified.
         spline_surfaces='stop',
     )
 
-    geo.start()
+    geo.run()
 
     geo.export_csg(
         title="Converted with GEOUNED",
@@ -133,5 +137,5 @@ For this example we assume you have a JSON file called 'config.json' in the same
     import geouned
 
     geo = geouned.CadToCsg.from_json("config.json")
-    geo.start()
+    geo.run()
     geo.export_csg()
