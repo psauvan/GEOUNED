@@ -122,8 +122,9 @@ def Gload_step(filename: str) -> list[GSolid]:
     return solids
 
 
-def Gexport_binary(shapes: list[GShape], filename: str) -> None:
-    """Writes `shapes` to `filename` in OCCT's own native binary shape
+def Gexport_binary(solid: GSolid, filename: str) -> None:
+    """Writes ONE solid to `filename`, exactly as it is in memory (no
+    compound, no other operation), in OCCT's own native binary shape
     format (`BinTools`) instead of STEP. Not an exchange format at all --
     no other application reads it, and no format translation happens on
     write, so there is no risk of an analytic quadric surface (plane/
@@ -137,19 +138,22 @@ def Gexport_binary(shapes: list[GShape], filename: str) -> None:
     Measured, 2026-09-27, a small multi-quadric compound: ~3x smaller,
     ~7x faster to write, ~50x faster to read than the equivalent STEP
     round-trip, with identical surface classification afterward on all
-    3 engines."""
+    3 engines.
+
+    Only one solid per file, by design: grouping several solids (e.g. the
+    touching pieces of a decomposed solid) into one native compound to
+    write them together is not a reliable round-trip in OCCT -- see
+    `geo.solid_ops.GCompound`'s own docstring."""
     from OCC.Core.BinTools import bintools
 
-    from .primitives import Gmake_compound
-
-    native = shapes[0].__native__ if len(shapes) == 1 else Gmake_compound(shapes).__native__
-    ok = bintools.Write(native, filename)
+    ok = bintools.Write(solid.__native__, filename)
     if not ok:
         raise RuntimeError(f"binary shape export failed for {filename}")
 
 
-def Gload_binary(filename: str) -> list[GSolid]:
-    """Counterpart to `Gexport_binary`. Deliberately does NOT apply the
+def Gload_binary(filename: str) -> GSolid:
+    """Counterpart to `Gexport_binary`: reads the one solid of `filename`
+    (raises if the file holds anything else). Deliberately does NOT apply the
     same defensive `.fix(DEFAULT_FIX_TOLERANCE)` healing `Gload_step`
     applies after every STEP load -- confirmed live, 2026-09-27 (a real
     decompose-cache reload, `Solidos/test_models/Big_model_reserved/
@@ -170,12 +174,9 @@ def Gload_binary(filename: str) -> list[GSolid]:
     ok = bintools.Read(shape, filename)
     if not ok:
         raise RuntimeError(f"binary shape import failed for {filename}")
-    solids = []
-    explorer = TopExp_Explorer(shape, TopAbs_SOLID)
-    while explorer.More():
-        solids.append(GSolid(topods.Solid(explorer.Current())))
-        explorer.Next()
-    return solids
+    if shape.ShapeType() != TopAbs_SOLID:
+        raise RuntimeError(f"{filename} does not hold a single solid")
+    return GSolid(topods.Solid(shape))
 
 
 def Gload_and_process_step(filename: str, tolerances) -> "tuple":

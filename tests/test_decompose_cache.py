@@ -45,10 +45,12 @@ from geouned.GEOUNED.loadfile import load_step as load_step_module
 from geouned.geo import (
     GLabelNode,
     GVector,
+    Gcut,
     Gexport_binary,
     Gexport_step,
     Gload_binary,
     Gmake_box,
+    Gmake_compound,
     Gmake_cone,
     Gmake_cylinder,
     Gmake_sphere,
@@ -372,11 +374,46 @@ def test_cache_export_preserves_analytic_quadric_surfaces(tmp_path):
     before = curved_surface_types(solids)
     assert {"GCylinder", "GCone", "GSphere", "GTorus"} <= before
 
-    bin_path = tmp_path / "quadrics.bin"
-    Gexport_binary(solids, str(bin_path))
-    reloaded = Gload_binary(str(bin_path))
+    reloaded = []
+    for i, solid in enumerate(solids):
+        bin_path = tmp_path / f"quadric{i}.bin"
+        Gexport_binary(solid, str(bin_path))
+        reloaded.append(Gload_binary(str(bin_path)))
 
     after = curved_surface_types(reloaded)
     # exactly the same analytic surface types survive the round trip --
     # none silently downgraded to an unclassified/BSpline representation
     assert after == before
+
+
+def test_multi_piece_solid_is_cached_one_file_per_piece(tmp_path):
+    """Each decomposed piece is written to its own file, exactly as it is
+    in memory -- never grouped into a native compound -- and reloads with
+    the same volumes."""
+    step_path = tmp_path / "l_shape.stp"
+    block = Gmake_box(0, 0, 0, 20, 20, 10)
+    corner = Gmake_box(10, 10, -1, 21, 21, 11)
+    Gexport_step(Gcut(block, [corner]), str(step_path))
+    options = geouned.Options(meta_surfaces=False)  # the L-shape is then split in 2 pieces
+
+    c1, _ = _load_and_decompose(tmp_path, step_path, ["L"], load_from_cache=True, options=options)
+    entry = _read_manifest(tmp_path)["solids"]["L"]
+    assert entry["count"] == 2
+    piece_dir = tmp_path / "decompose_cache" / entry["dir"]
+    assert sorted(p.name for p in piece_dir.iterdir()) == [f"{entry['file']}_0.bin", f"{entry['file']}_1.bin"]
+
+    c2, spy2 = _load_and_decompose(tmp_path, step_path, ["L"], load_from_cache=True, options=options)
+    assert spy2.call_count == 0
+    volumes = lambda c: [round(s.Volume, 9) for s in c.meta_list[0].Solids]  # noqa: E731
+    assert volumes(c2) == volumes(c1)
+
+    # a second consolidation replaces the previous directory instead of piling up
+    assert len(list((tmp_path / "decompose_cache").glob("solids.*"))) == 1
+
+
+def test_binary_files_hold_exactly_one_solid(tmp_path):
+    compound = Gmake_compound([Gmake_box(0, 0, 0, 1, 1, 1), Gmake_box(2, 0, 0, 3, 1, 1)])
+    path = tmp_path / "compound.bin"
+    Gexport_binary(compound, str(path))
+    with pytest.raises(RuntimeError, match="single solid"):
+        Gload_binary(str(path))

@@ -16,6 +16,7 @@ from .conversion import cell_definition as Conv
 
 from .decompose.decom_one_generators import main_split
 from .decompose.decompose_cache import DecomposeCache
+from .decompose.parallel_decompose import cleanup_work_dir, decompose_in_parallel
 from .loadfile import load_step as Load
 from .utils.geouned_classes import GeounedSolid, MetaSurfacesDict
 from .utils.functions import get_box
@@ -432,6 +433,8 @@ class CadToCsg:
         # rather than wiped just because it wasn't checked this time.
         namespaces = ["solids"] + (["enclosures"] if process_enclosures else [])
         self._decompose_cache.finalize(namespaces, self._cache_usable_labels)
+        if self.options.n_process > 1:
+            cleanup_work_dir(self._decompose_cache.cache_dir)
 
     def _compute_cache_usable_labels(self):
         """The current run's own set of `StepLabel`s that are usable as a
@@ -707,6 +710,10 @@ class CadToCsg:
             meta_list = self.enclosure_list
             description = "Decomposing enclosure solids"
 
+        if self.options.n_process > 1:
+            self._decompose_solids_parallel(meta_list, meta, description)
+            return
+
         # Whether ANY cache activity is possible this run -- reading
         # (Settings.load_from_cache) or writing (the consolidated result
         # is always written on success, and TMP_CACHE's own per-solid
@@ -738,23 +745,68 @@ class CadToCsg:
             for i, m in enumerate(tqdm(meta_list, desc=description)):
                 self._decompose_target(m, i, meta)
 
+    def _decompose_solids_parallel(self, meta_list, meta, description):
+        """`Options.n_process > 1`: cache hits are served here, in the
+        parent; every other solid is decomposed by a pool of worker
+        processes (see decompose/parallel_decompose.py). The result of
+        each solid is applied exactly as in the sequential path
+        (`_apply_decomposition`)."""
+        namespace = "solids" if meta else "enclosures"
+        targets = []
+        for i, m in enumerate(meta_list):
+            if meta and m.IsEnclosure:
+                continue
+            if self._serve_from_cache(m, namespace):
+                continue
+            targets.append((i, m))
+
+        def on_done(index, pieces):
+            self._apply_decomposition(meta_list[index], pieces, namespace)
+
+        decompose_in_parallel(
+            targets,
+            namespace,
+            self._decompose_cache.cache_dir,
+            Path(self.settings.outPath) / "log_files",
+            self.options,
+            self.tolerances,
+            self.debug_output_folder if self.settings.debug else None,
+            description,
+            on_done,
+        )
+
+    def _usable_label(self, m, namespace):
+        label = m.StepLabel
+        return label is not None and label in self._cache_usable_labels[namespace]
+
+    def _serve_from_cache(self, m, namespace):
+        """Applies the cached decomposition of `m` if there is a usable
+        one; returns whether it did."""
+        if not self._usable_label(m, namespace) or m.Modified:
+            return False
+        cache = self._decompose_cache
+        cached_pieces = cache.lookup(namespace, m.StepLabel)
+        if cached_pieces is None:
+            return False
+        cache.record(namespace, m.StepLabel, cached_pieces)
+        m.update_solids(cached_pieces)
+        m.set_cad_solid()
+        return True
+
+    def _apply_decomposition(self, m, pieces, namespace):
+        m.update_solids(pieces)
+        m.set_cad_solid()
+        if self._usable_label(m, namespace):
+            self._decompose_cache.store(namespace, m.StepLabel, pieces)
+
     def _decompose_target(self, m, i, meta):
 
         if meta and m.IsEnclosure:
             return
 
-        cache = self._decompose_cache
         namespace = "solids" if meta else "enclosures"
-        label = m.StepLabel
-        usable_label = label is not None and label in self._cache_usable_labels[namespace]
-
-        if usable_label and not m.Modified:
-            cached_pieces = cache.lookup(namespace, label)
-            if cached_pieces is not None:
-                cache.record(namespace, label, cached_pieces)
-                m.update_solids(cached_pieces)
-                m.set_cad_solid()
-                return
+        if self._serve_from_cache(m, namespace):
+            return
 
         if self.settings.debug:
             if m.IsEnclosure:
@@ -774,11 +826,7 @@ class CadToCsg:
             else:
                 comsolid.export_step(str(self.debug_output_folder / f"compSolid_{i}.stp"))
 
-        m.update_solids(comsolid.Solids)
-        m.set_cad_solid()
-
-        if usable_label:
-            cache.store(namespace, label, comsolid.Solids)
+        self._apply_decomposition(m, comsolid.Solids, namespace)
 
 
 def update_comment(meta, idLabel):

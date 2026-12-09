@@ -1,4 +1,4 @@
-﻿"""
+"""
 GEOUNED/decompose/decompose_cache.py
 
 Persists each solid's decomposed convex pieces (`main_split`'s own
@@ -37,20 +37,25 @@ and assigns final numbering) always reruns identically for every solid,
 so this cache can only ever change how long a run takes, never its
 written output.
 
+Every piece is written to its own file, exactly as it is in memory
+(`geo.Gexport_binary` takes one solid only): pieces are never grouped
+into a native compound to be written together -- wrapping touching
+solids in a compound and extracting them again is not a reliable
+round-trip in OCCT (see `geo.solid_ops.GCompound`). Piece `j` of a label
+is `<namespace dir>/<label_key(label)>_<j>.bin`, and the manifest
+records each label's own `{"file": label_key(label), "count": n}`
+(plus `"dir"`, the consolidated directory, outside `tmp/`).
+
 Two-tier storage, per direct user design (2026-09-27):
-- `decompose_cache/{solids,enclosures}.bin` + `manifest.json`: the
-  consolidated result of the last FULLY successful decomposition run --
-  every processed solid's pieces packed into ONE compound per namespace
-  (native shape order is preserved exactly through a binary round-trip,
-  verified on all 3 engines), with the manifest recording each label's
-  own `{start, count}` slice into that flat piece list. Written
-  unconditionally at the end of any run that completes both the
+- `decompose_cache/{solids,enclosures}.<token>/` + `manifest.json`: the
+  consolidated result of the last FULLY successful decomposition run.
+  Written unconditionally at the end of any run that completes both the
   `solids` and `enclosures` passes without raising -- regardless of
   `Settings.load_from_cache` -- so even a deliberate "ignore the cache,
   redo everything" run leaves behind a fresh, trustworthy cache for the
   next one.
-- `decompose_cache/tmp/`: one small `.bin` file per (freshly decomposed
-  or reused) solid, written incrementally as the run progresses, plus
+- `decompose_cache/tmp/`: the pieces of each freshly decomposed solid,
+  written incrementally as the run progresses, plus
   its own manifest kept up to date atomically after every solid --
   purely a crash-recovery staging area, gated by the internal
   `TMP_CACHE` constant (`utils/data_constants.py`, default True). If a
@@ -60,7 +65,7 @@ Two-tier storage, per direct user design (2026-09-27):
   entries win, being the freshest), so an interrupted run can be resumed
   from exactly where it left off. Cleared out once a run's own
   consolidation succeeds -- its data is folded into the fresh
-  `{solids,enclosures}.bin` at that point, so it's no longer needed.
+  consolidated directories at that point, so it's no longer needed.
 """
 
 from __future__ import annotations
@@ -70,6 +75,7 @@ import json
 import logging
 import os
 import shutil
+import uuid
 from importlib.metadata import version
 from pathlib import Path
 
@@ -81,6 +87,10 @@ logger = logging.getLogger("general_logger")
 _MANIFEST_NAME = "manifest.json"
 _NAMESPACES = ("solids", "enclosures")
 _TMP_NAMESPACE_DIRS = {"solids": "pieces", "enclosures": "enclosures"}
+# Bumped whenever the on-disk layout changes, so a cache written in an
+# older layout is ignored (global key mismatch) instead of misread.
+# 2: one file per piece (1 was one compound file per label/namespace).
+_CACHE_FORMAT = 2
 
 # Every Tolerances field the decomposition path (main_split/generic_split/
 # Gsplit's own retry cascade) actually reads -- confirmed from
@@ -115,6 +125,7 @@ def compute_global_key(options, tolerances) -> dict:
     trustworthy for a `meta_surfaces=False` run, or vice versa, even
     though the input geometry itself never changed."""
     return {
+        "cache_format": _CACHE_FORMAT,
         "geouned_version": version("geouned"),
         "cad_engine": CAD_ENGINE,
         "kernel_version": kernel_version(),
@@ -124,6 +135,21 @@ def compute_global_key(options, tolerances) -> dict:
             "meta_surfaces": options.meta_surfaces,
         },
     }
+
+
+def _piece_file(directory: Path, key: str, j: int) -> Path:
+    return directory / f"{key}_{j}.bin"
+
+
+def _write_pieces(pieces, directory: Path, key: str) -> None:
+    """One file per piece, each written exactly as it is in memory."""
+    directory.mkdir(parents=True, exist_ok=True)
+    for j, piece in enumerate(pieces):
+        Gexport_binary(piece, str(_piece_file(directory, key, j)))
+
+
+def _read_pieces(directory: Path, key: str, count: int) -> "list[GSolid]":
+    return [Gload_binary(str(_piece_file(directory, key, j))) for j in range(count)]
 
 
 def _atomic_write_json(path: Path, data) -> None:
@@ -149,7 +175,6 @@ class DecomposeCache:
         self.enabled = enabled
         self._global_key = compute_global_key(options, tolerances)
         self._manifest = {ns: {} for ns in _NAMESPACES}
-        self._flat_pieces = {}
         self._tmp_overrides = {ns: {} for ns in _NAMESPACES}
         self._tmp_manifest = {"global_key": self._global_key, **{ns: {} for ns in _NAMESPACES}}
         # Every solid processed this run (cache hit or freshly
@@ -158,8 +183,9 @@ class DecomposeCache:
         self._all_pieces = {ns: {} for ns in _NAMESPACES}
 
     def load(self) -> None:
-        """Loads the last good consolidated cache (if `enabled` and one
-        exists with a matching `global_key`) into memory once, and
+        """Reads the manifest of the last good consolidated cache (if
+        `enabled` and one exists with a matching `global_key`) -- the
+        pieces themselves are read lazily, per label, by `lookup` -- and
         overlays any leftover `tmp/` staging from an interrupted previous
         run on top of it. A no-op entirely when `enabled` is False --
         every subsequent `lookup()` then simply finds nothing, so the run
@@ -183,24 +209,6 @@ class DecomposeCache:
                     manifest = json.load(f)
                 if manifest.get("global_key") == self._global_key:
                     self._manifest = manifest
-                    for namespace in _NAMESPACES:
-                        bin_path = self.cache_dir / f"{namespace}.bin"
-                        if manifest.get(namespace) and bin_path.exists():
-                            try:
-                                self._flat_pieces[namespace] = Gload_binary(str(bin_path))
-                            except Exception as e:
-                                if STRICT_EXCEPTIONS & STRICT_LEVEL_REPAIR:
-                                    raise
-                                logger.warning(
-                                    "decompose cache: failed to read %s (%s: %s) -- treating the "
-                                    "'%s' namespace as uncached; every solid in it will be "
-                                    "(re)decomposed this run",
-                                    bin_path,
-                                    type(e).__name__,
-                                    e,
-                                    namespace,
-                                )
-                                self._manifest[namespace] = {}
                 else:
                     logger.info(
                         "decompose cache: stored parameters (GEOUNED version/engine/kernel/decomposition "
@@ -258,31 +266,28 @@ class DecomposeCache:
         if not self.enabled:
             return None
 
-        override = self._tmp_overrides[namespace].get(label)
-        if override is not None:
-            piece_file = self.tmp_dir / _TMP_NAMESPACE_DIRS[namespace] / override["file"]
-            if piece_file.exists():
-                try:
-                    return Gload_binary(str(piece_file))
-                except Exception as e:
-                    if STRICT_EXCEPTIONS & STRICT_LEVEL_REPAIR:
-                        raise
-                    logger.warning(
-                        "decompose cache: failed to read tmp staging %s (%s: %s) for %r -- " "redecomposing it instead",
-                        piece_file,
-                        type(e).__name__,
-                        e,
-                        label,
-                    )
-
+        tmp_entry = self._tmp_overrides[namespace].get(label)
         entry = self._manifest.get(namespace, {}).get(label)
-        if entry is None:
-            return None
-        flat = self._flat_pieces.get(namespace)
-        if flat is None:
-            return None
-        start, count = entry["start"], entry["count"]
-        return flat[start : start + count]
+        sources = (
+            (tmp_entry, self.tmp_dir / _TMP_NAMESPACE_DIRS[namespace]),
+            (entry, None if entry is None else self.cache_dir / entry["dir"]),
+        )
+        for entry, directory in sources:
+            if entry is None:
+                continue
+            try:
+                return _read_pieces(directory, entry["file"], entry["count"])
+            except Exception as e:
+                if STRICT_EXCEPTIONS & STRICT_LEVEL_REPAIR:
+                    raise
+                logger.warning(
+                    "decompose cache: failed to read the cached pieces of %r from %s (%s: %s)",
+                    label,
+                    directory,
+                    type(e).__name__,
+                    e,
+                )
+        return None
 
     def record(self, namespace: str, label: str, pieces) -> None:
         """Tracks `pieces` in memory for the final consolidation, without
@@ -314,12 +319,14 @@ class DecomposeCache:
         if not TMP_CACHE:
             return
         namespace_dir = self.tmp_dir / _TMP_NAMESPACE_DIRS[namespace]
-        filename = f"{label_key(label)}.bin"
-        piece_file = namespace_dir / filename
+        key = label_key(label)
         try:
-            namespace_dir.mkdir(parents=True, exist_ok=True)
-            Gexport_binary(pieces, str(piece_file))
-            self._tmp_manifest[namespace][label] = {"file": filename}
+            # drop the label from the tmp manifest first: if the run dies
+            # while its files are half rewritten, no entry points to them
+            if self._tmp_manifest[namespace].pop(label, None) is not None:
+                _atomic_write_json(self.tmp_dir / _MANIFEST_NAME, self._tmp_manifest)
+            _write_pieces(pieces, namespace_dir, key)
+            self._tmp_manifest[namespace][label] = {"file": key, "count": len(pieces)}
             _atomic_write_json(self.tmp_dir / _MANIFEST_NAME, self._tmp_manifest)
         except Exception as e:
             if STRICT_EXCEPTIONS & STRICT_LEVEL_REPAIR:
@@ -332,13 +339,12 @@ class DecomposeCache:
                 type(e).__name__,
                 e,
             )
-            if piece_file.exists():
-                piece_file.unlink()
 
     def finalize(self, namespaces, usable_labels: dict) -> None:
         """Called ONCE, only after a run's decomposition pass(es)
         complete without raising -- builds a fresh consolidated
-        `<namespace>.bin` + its slice of `manifest.json` for every
+        `<namespace>.<token>/` directory (one file per piece) + its slice
+        of `manifest.json` for every
         namespace in `namespaces` (the ones this run actually attempted
         -- e.g. `enclosures` is left out entirely when
         `Settings.voidGen` is False or there are no enclosures this run,
@@ -370,6 +376,7 @@ class DecomposeCache:
         run can still recover this run's own progress from it."""
         manifest = {"global_key": self._global_key}
         any_failed = False
+        written_dirs = {}
         for namespace in _NAMESPACES:
             if namespace not in namespaces:
                 # Not attempted this run -- keep whatever was loaded at
@@ -378,20 +385,20 @@ class DecomposeCache:
                 manifest[namespace] = self._manifest.get(namespace, {})
                 continue
             labels = sorted(label for label in self._all_pieces[namespace] if label in usable_labels[namespace])
-            flat_native = []
-            offsets = {}
-            for label in labels:
-                pieces = self._all_pieces[namespace][label]
-                offsets[label] = {"start": len(flat_native), "count": len(pieces)}
-                flat_native.extend(pieces)
-            target = self.cache_dir / f"{namespace}.bin"
+            # Written to a new directory: the previous one stays valid (and
+            # referenced by the previous manifest) until the new manifest
+            # is in place.
+            dir_name = f"{namespace}.{uuid.uuid4().hex[:8]}"
+            target = self.cache_dir / dir_name
             try:
-                if flat_native:
-                    self.cache_dir.mkdir(parents=True, exist_ok=True)
-                    Gexport_binary(flat_native, str(target))
-                elif target.exists():
-                    target.unlink()
-                manifest[namespace] = offsets
+                entries = {}
+                for label in labels:
+                    pieces = self._all_pieces[namespace][label]
+                    key = label_key(label)
+                    _write_pieces(pieces, target, key)
+                    entries[label] = {"dir": dir_name, "file": key, "count": len(pieces)}
+                manifest[namespace] = entries
+                written_dirs[namespace] = dir_name
             except Exception as e:
                 if STRICT_EXCEPTIONS & STRICT_LEVEL_REPAIR:
                     raise
@@ -407,6 +414,7 @@ class DecomposeCache:
                     e,
                 )
                 manifest[namespace] = self._manifest.get(namespace, {})
+                shutil.rmtree(target, ignore_errors=True)
 
         try:
             self.cache_dir.mkdir(parents=True, exist_ok=True)
@@ -422,6 +430,21 @@ class DecomposeCache:
                 type(e).__name__,
                 e,
             )
+            for dir_name in written_dirs.values():
+                shutil.rmtree(self.cache_dir / dir_name, ignore_errors=True)
+            written_dirs = {}
+
+        # The new manifest is in place: older data of the finalized
+        # namespaces (previous directories, or a single-file `<ns>.bin`
+        # from cache format 1) is no longer referenced.
+        for namespace, dir_name in written_dirs.items():
+            for old in self.cache_dir.glob(f"{namespace}.*"):
+                if old.name == dir_name:
+                    continue
+                if old.is_dir():
+                    shutil.rmtree(old, ignore_errors=True)
+                else:
+                    old.unlink(missing_ok=True)
 
         if not any_failed and self.tmp_dir.exists():
             shutil.rmtree(self.tmp_dir)

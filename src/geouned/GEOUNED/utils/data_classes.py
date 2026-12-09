@@ -46,7 +46,7 @@ class Options:
         quadricPY (bool, optional): In openMC python script format, the
             cones or cylinders no aligned with the X,Y, or Z axis can be
             defined using the openmc.Cone or open.Cylinder methods but can
-            also be defined with their quadric parameter. If “quadricPY” is
+            also be defined with their quadric parameter. If â€œquadricPYâ€ is
             11 True then all cones and cylinders will be defined in the
             openMC python script format under their quadric form. Defaults
             to False.
@@ -56,6 +56,23 @@ class Options:
         n_thread (int, optional): number of threads used for decomposition
             and cell definition building. Experimental, doesn't give
             significant improvements yet. Defaults to 1.
+        n_process (int, optional): number of worker processes used for
+            decomposition. Above 1, every solid not served by the
+            decompose cache is written to a binary file, decomposed by a
+            pool of worker processes (each one reading and writing its
+            solids in binary, the CAD objects never cross a process
+            boundary) and read back. `Options.n_thread` is ignored for
+            decomposition when this is above 1. On Windows/macOS the
+            workers re-import the user's script, so its top-level code
+            must be protected with `if __name__ == "__main__":`.
+            Defaults to 1 (sequential).
+        batch_size (int, optional): with `n_process > 1`, number of
+            consecutive solids a worker takes as one task (each solid is
+            still read and written in its own file). Batches are handed to
+            workers as they become free. A smaller value balances the load
+            better when a few solids are much slower than the rest; a
+            larger one only saves the per-task cost of the process pool.
+            Defaults to 1.
         cut_large_cell (int, optional): face-count threshold above which a
             solid is pre-cut in two by a single synthetic plane (through its
             own center of mass, along the principal inertia axis closest to
@@ -103,6 +120,8 @@ class Options:
         n_thread: int = 1,
         cut_large_cell: int = 1_000_000_000,
         meta_surfaces: bool = True,
+        n_process: int = 1,
+        batch_size: int = 1,
     ):
 
         self.forceCylinder = forceCylinder
@@ -121,6 +140,8 @@ class Options:
         self.n_thread = n_thread
         self.cut_large_cell = cut_large_cell
         self.meta_surfaces = meta_surfaces
+        self.n_process = n_process
+        self.batch_size = batch_size
 
     @property
     def forceCylinder(self):
@@ -245,6 +266,30 @@ class Options:
         if not isinstance(value, int):
             raise TypeError(f"geouned.Options.n_thread should be a int, not a {type(value)}")
         self._n_thread = value
+
+    @property
+    def n_process(self):
+        return self._n_process
+
+    @n_process.setter
+    def n_process(self, value: int):
+        if not isinstance(value, int) or isinstance(value, bool):
+            raise TypeError(f"geouned.Options.n_process should be a int, not a {type(value)}")
+        if value < 1:
+            raise ValueError(f"geouned.Options.n_process should be >= 1, not {value}")
+        self._n_process = value
+
+    @property
+    def batch_size(self):
+        return self._batch_size
+
+    @batch_size.setter
+    def batch_size(self, value: int):
+        if not isinstance(value, int) or isinstance(value, bool):
+            raise TypeError(f"geouned.Options.batch_size should be a int, not a {type(value)}")
+        if value < 1:
+            raise ValueError(f"geouned.Options.batch_size should be >= 1, not {value}")
+        self._batch_size = value
 
     @property
     def cut_large_cell(self):
