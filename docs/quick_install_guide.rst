@@ -87,7 +87,7 @@ Activate the new environment
 
     conda activate new_env
 
-Since one of the GEOUNED dependencies is FreeCAD, classic conda solver of dependencies may significantly slow down the installation. For this reason, it is recommended to install and use conda-libmamba-solver
+Since one of the GEOUNED dependencies is a large native CAD kernel binding (OCP or pythonocc-core, see :ref:`cad-engines` in the developer guide), classic conda solver of dependencies may significantly slow down the installation. For this reason, it is recommended to install and use conda-libmamba-solver
 
 .. code-block:: sh
 

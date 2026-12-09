@@ -1,5 +1,5 @@
 Developers guide
-===============
+================
 
 Developer install with Mamba
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -47,11 +47,21 @@ Activate the new environment
 
     mamba activate new_env
 
-As our main dependency FreeCAD is not available on PYPi but we can install it from conda-forge.
+GEOUNED's geometry engine is OpenCASCADE Technology (OCCT), accessed through one of two
+Python bindings, neither of which is available on PyPI, so install one of them from
+conda-forge:
 
 .. code-block:: sh
 
-    mamba install -c conda-forge freecad -y
+    mamba install -c conda-forge ocp -y
+
+or, for the pythonocc-core binding instead:
+
+.. code-block:: sh
+
+    mamba install -c conda-forge pythonocc-core -y
+
+See :ref:`cad-engines` below for how GEOUNED picks between the two.
 
 To be able to run test cases and stochastic volume calculation, it is needed to install ``openmc`` and ``pytest`` from conda-forge.
 
@@ -104,6 +114,46 @@ Checkout feature branches from dev and make local changes on you own branch
     git checkout -b 'my_new_feature'
 
 Pull requests are welcome
+
+.. _cad-engines:
+
+CAD engines (OCP and pythonocc-core)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+GEOUNED used to depend on FreeCAD's own ``Part``/``BOPTools`` API for every geometry
+operation. It has since migrated to call OpenCASCADE Technology (OCCT) -- the geometry
+kernel FreeCAD itself is built on -- directly, through one of two independent Python
+bindings:
+
+- ``ocp`` -- `OCP <https://github.com/CadQuery/OCP>`_, a pybind11 binding. This is the
+  default.
+- ``occ`` -- `pythonocc-core <https://github.com/tpaviot/pythonocc-core>`_, a SWIG
+  binding.
+
+Only ``src/geouned/geo/`` ever imports a native CAD kernel; the rest of GEOUNED calls
+through that package. ``src/geouned/geo/__init__.py`` reads the ``GEOUNED_CAD_ENGINE``
+environment variable once, at import time, and loads the matching implementation
+(``src/geouned/geo/occ/`` or ``src/geouned/geo/ocp/``) -- any other value raises
+``ValueError``. A third engine, ``freecad``, existed during the migration itself and was
+removed once every feature added since had a pyOCC equivalent but no FreeCAD one;
+``GEOUNED_CAD_ENGINE`` no longer accepts it.
+
+The two bindings wrap the same OCCT kernel but cannot be imported in the same Python
+process (their bundled native libraries conflict), so testing against both means two
+separate environments, each with its own binding installed, and selecting the engine
+before each run, e.g.
+
+.. code-block:: sh
+
+    GEOUNED_CAD_ENGINE=ocp python -m pytest
+    GEOUNED_CAD_ENGINE=occ python -m pytest
+
+(on Windows, set the environment variable with the shell's own syntax instead, e.g.
+``$env:GEOUNED_CAD_ENGINE = "ocp"`` in PowerShell).
+
+A technical report describing the motivation for the migration and how it was carried
+out is available for download: :download:`English <reports/pyocc_migration_report_en.pdf>`,
+:download:`Español <reports/pyocc_migration_report_es.pdf>`.
 
 Keeping your fork tags up to date
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -248,7 +298,7 @@ This will create the release and trigger github actions for
 - publishing the PyPI package
 - building the docs and setting the default docs to the new version
 
-Check the actions both pass by going to the `actions tab https://github.com/shimwell/GEOUNED/actions>`_ on the repository and checking the latest actions.
+Check the actions both pass by going to the `actions tab <https://github.com/shimwell/GEOUNED/actions>`_ on the repository and checking the latest actions.
 
 Conda Forge Releasing
 ~~~~~~~~~~~~~~~~~~~~~

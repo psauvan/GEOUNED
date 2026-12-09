@@ -37,7 +37,7 @@ Here is a complete JSON file specification
         "load_step_file": {
             "filename": "cuboid.stp",
             "skip_solids": [],
-            "spline_surfaces": 'stop'
+            "spline_surfaces": "stop"
         },
         "Options": {
             "forceCylinder": false,

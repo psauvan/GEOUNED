@@ -82,6 +82,6 @@ html_theme_options = {
         "json_url": "https://raw.githubusercontent.com/GEOUNED-org/GEOUNED/dev/docs/version_switcher.json",
         "version_match": version_match,
     },
-    "nav_title": "GEOUNED",
+    "logo": {"text": "GEOUNED"},
     "navbar_start": ["version-switcher", "navbar-icon-links"],
 }
