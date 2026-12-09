@@ -23,5 +23,45 @@
         "name": "1.4.0",
         "version": "1.4.0",
         "url": "https://geouned-org.github.io/GEOUNED/1.4.0"
+    },
+    {
+        "name": "1.5.2",
+        "version": "1.5.2",
+        "url": "https://geouned-org.github.io/GEOUNED/1.5.2"
+    },
+    {
+        "name": "1.5.3",
+        "version": "1.5.3",
+        "url": "https://geouned-org.github.io/GEOUNED/1.5.3"
+    },
+    {
+        "name": "1.6.0",
+        "version": "1.6.0",
+        "url": "https://geouned-org.github.io/GEOUNED/1.6.0"
+    },
+    {
+        "name": "1.6.1",
+        "version": "1.6.1",
+        "url": "https://geouned-org.github.io/GEOUNED/1.6.1"
+    },
+    {
+        "name": "1.6.2",
+        "version": "1.6.2",
+        "url": "https://geouned-org.github.io/GEOUNED/1.6.2"
+    },
+    {
+        "name": "1.6.3",
+        "version": "1.6.3",
+        "url": "https://geouned-org.github.io/GEOUNED/1.6.3"
+    },
+    {
+        "name": "1.6.4",
+        "version": "1.6.4",
+        "url": "https://geouned-org.github.io/GEOUNED/1.6.4"
+    },
+    {
+        "name": "1.6.5",
+        "version": "1.6.5",
+        "url": "https://geouned-org.github.io/GEOUNED/1.6.5"
     }
 ]
